@@ -1,5 +1,9 @@
 {
   "name": "@auto-mas/auto-mas-plugin-market",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AUTO-MASC-Project/auto-mas-plugin-market.git"
+  },
   "version": "0.3.1",
   "license": "AGPL-3.0-only",
   "type": "module",
