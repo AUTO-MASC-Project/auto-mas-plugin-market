@@ -1,0 +1,72 @@
+{
+  "name": "@auto-mas/auto-mas-plugin-market",
+  "version": "0.3.1",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "mas-development": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "auto-mas-plugin"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "AUTO-MAS market Cordis component",
+  "mas": {
+    "hidden": false,
+    "category": "core",
+    "description": {
+      "zh": "查找和安装公共 npm 上的 Cordis 插件",
+      "en": "Find and install Cordis plugins from public npm"
+    }
+  },
+  "autoMas": {
+    "id": "market",
+    "abi": 1,
+    "views": [
+      "market"
+    ],
+    "hostDependencies": {
+      "cordis": "4.0.0-rc.13",
+      "jsonc-parser": "3.3.1",
+      "schemastery": "3.18.0",
+      "tar": "7.5.23",
+      "@auto-mas/plugin-sdk": "0.1.0"
+    }
+  },
+  "peerDependencies": {
+    "@auto-mas/plugin-sdk": "0.1.0"
+  },
+  "packageManager": "yarn@4.14.1",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "prepack": "node build.mjs"
+  },
+  "devDependencies": {
+    "@auto-mas/plugin-sdk": "0.1.0",
+    "@element-plus/icons-vue": "2.3.2",
+    "@types/node": "24.19.2",
+    "@vitejs/plugin-vue": "6.0.11",
+    "cordis": "4.0.0-rc.13",
+    "element-plus": "2.14.8",
+    "jsonc-parser": "3.3.1",
+    "monaco-editor": "0.58.0",
+    "schemastery": "3.18.0",
+    "tar": "7.5.23",
+    "typescript": "6.0.2",
+    "vite": "8.3.8",
+    "vue": "3.5.46"
+  }
+}
