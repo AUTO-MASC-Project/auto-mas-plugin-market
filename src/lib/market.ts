@@ -597,9 +597,9 @@ export async function removeStagedPackages(dataDir: string, name: string) {
   return removed
 }
 
-type PluginSummary = { id: string; name: string; label?: string; packageName: string; version?: string; pendingVersion?: string;
+type PluginSummary = { id: string; name: string; label?: string; sourceManaged?: boolean; packageName: string; version?: string; pendingVersion?: string;
   description: string; enabled: boolean; canUninstall?: boolean; marketInstalled?: boolean; required: boolean; status: string }
-type PluginManager = { install: Register; uninstall(id: string): Promise<void>; list(): PluginSummary[]; builtinId(name: string): string | undefined;
+type PluginManager = { restartForUpdates?(): unknown; install: Register; uninstall(id: string): Promise<void>; list(): PluginSummary[]; builtinId(name: string): string | undefined;
   useVersion(id: string, version: string, archive?: string, packageName?: string): Promise<unknown>; resetVersion(id: string): unknown;
   resetMarketVersion(name: string): unknown; retainOptionalBundle(): Promise<unknown> }
 type OperationKind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
@@ -696,11 +696,11 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
 
       const installedPlugins = () => manager.list().flatMap(plugin => {
         const builtin = manager.builtinId(plugin.packageName)
-          if (builtin && builtin !== plugin.id) return []
+        if (builtin && builtin !== plugin.id) return []
         if (!builtin && !(plugin.canUninstall && discoverableName(plugin.packageName))) return []
         return [{ id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
           pendingVersion: plugin.pendingVersion, description: plugin.description, enabled: plugin.enabled, status: plugin.status,
-          builtin: !!builtin, required: plugin.required, canUninstall: !builtin && !!plugin.canUninstall }]
+          sourceManaged: plugin.sourceManaged, builtin: !!builtin, required: plugin.required, canUninstall: !builtin && !!plugin.canUninstall }]
       })
       const installedFor = (name: string) => {
         const builtin = manager.builtinId(name)
@@ -777,27 +777,33 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           const result = object(await manager.useVersion(builtin, version, body.toString('base64'), name))
           return { ...result, message: result.restartRequired === false ? '已切换版本' : '已暂存，重启后应用新版本' }
         }
-        return installMarketPlugin(dataDir, name, version, (label, source) => manager.install(label, source), fetch,
+        const updating = installedFor(name)?.version
+        const installed = await installMarketPlugin(dataDir, name, version, (label, source) => manager.install(label, source), fetch,
           { archive: body, signal: lifecycle.signal })
+        return updating && !installed.restartRequired ? { name, version, source: installed.source, restartRequired: false, message: '已切换版本' } : installed
       }
 
-      async function upgradeInstalled(): Promise<MarketUpgradeResult> {
+      async function latestStable(name: string, registry?: string) {
+        const published = await packageVersions(name, fetch, { registry, timeout: config.registry.timeout, signal: lifecycle.signal })
+        const stable = published.versions.filter(item => !item.deprecated && !item.version.split('+')[0].includes('-'))
+        return stable.find(item => item.version === published.latest)?.version ?? stable[0]?.version
+      }
+      async function upgradeInstalled(choices?: Map<string, string>): Promise<MarketUpgradeResult> {
         const result: MarketUpgradeResult = { updated: 0, skipped: 0, restartRequired: false, failures: [] }
         const candidates = new Map(manager.list().flatMap(plugin => {
           const name = plugin.packageName
           const builtin = manager.builtinId(name)
-          return validName(name) && exactVersion(plugin.version) && (plugin.marketInstalled || (builtin && builtin === plugin.id))
+          return (!choices || choices.has(plugin.id)) && !plugin.sourceManaged && validName(name) && exactVersion(plugin.version) && (plugin.marketInstalled || (builtin && builtin === plugin.id))
             ? [[name, plugin] as const] : []
         }))
-        const source = candidates.size ? (await registry()).registry : undefined
+        if (choices) result.skipped = choices.size - candidates.size
+        const source = !choices && candidates.size ? (await registry()).registry : undefined
         for (const [name, plugin] of candidates) {
           lifecycle.signal.throwIfAborted()
           try {
-            await track(name, 'update', undefined, async (step, progress) => {
-              const published = await packageVersions(name, fetch, { registry: source, timeout: config.registry.timeout, signal: lifecycle.signal })
-              const stable = (version: string) => !version.split('+')[0].includes('-')
-              const version = published.versions.find(item => item.version === published.latest && stable(item.version) && !item.deprecated)?.version
-                ?? published.versions.find(item => stable(item.version) && !item.deprecated)?.version
+            const target = choices?.get(plugin.id)
+            await track(name, 'update', target, async (step, progress) => {
+              const version = target ?? await latestStable(name, source)
               const activePlugin = manager.list().find(current => current.id === plugin.id && current.packageName === name)
               if (!activePlugin || !exactVersion(activePlugin.version)) {
                 result.skipped++
@@ -823,15 +829,57 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
       }
 
       let batch: Promise<MarketUpgradeResult> | undefined
+      function runBatch(choices?: Map<string, string>) {
+        if (batch) throw new Error('批量更新正在进行')
+        return batch = upgradeInstalled(choices).finally(() => { batch = undefined })
+      }
       const upgrades: MarketUpgrades = {
-        upgradeAll: () => batch ??= upgradeInstalled().finally(() => { batch = undefined }),
+        upgradeAll: () => runBatch(),
       }
       ctx.provide(marketUpgradesService, upgrades)
 
       ui.scope(ctx, {
+        id: 'market-dependencies', path: '/market/dependencies', parent: '/market', title: '依赖管理', icon: 'market',
+        view: 'builtin:market-dependencies', links: [{ label: '插件市场', href: '/market' }], components: [],
+      }, {
+        'market.dependencies': async () => {
+          let error: string | undefined
+          const items = await search('').catch(cause => { error = String(cause); return [] })
+          const latest = new Map(items.map(item => [item.name, item.recommended === undefined ? item.version : item.recommended]))
+          const plugins = manager.list().map(plugin => {
+            const current = plugin.pendingVersion ?? plugin.version
+            const target = latest.get(plugin.packageName)
+            const managed = !plugin.sourceManaged && (plugin.marketInstalled || manager.builtinId(plugin.packageName) === plugin.id)
+            return { id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
+              status: plugin.status, pending: plugin.pendingVersion, source: !managed, latest: target,
+              update: managed && exactVersion(current) && exactVersion(target) && compareVersions(target, current) > 0 ? target : undefined }
+          })
+          return { plugins, error }
+        },
+      }, {
+        'market.update-selected': async input => {
+          confirmed(input)
+          if (!Array.isArray(input.plugins) || !input.plugins.length) throw new Error('请选择要更新的插件')
+          const choices = new Map<string, string>()
+          for (const row of input.plugins) {
+            const { id, version } = object(row)
+            if (typeof id !== 'string' || !exactVersion(version) || choices.has(id)) throw new Error('选择的插件或版本无效')
+            choices.set(id, version)
+          }
+          return runBatch(choices)
+        },
+        'market.restart': input => {
+          confirmed(input)
+          if (operations.size || batch) throw new Error('请等待市场操作完成')
+          if (!manager.restartForUpdates) throw new Error('请通过运行本服务的宿主重启')
+          return manager.restartForUpdates()
+        },
+      })
+
+      ui.scope(ctx, {
         id: 'market', path: '/market', title: '插件市场', icon: 'market', view: 'builtin:market',
         description: '浏览、下载、安装和更新 AUTO-MASC 插件',
-        links: [{ label: '插件配置', href: '/plugins' }],
+        links: [{ label: '依赖管理', href: '/market/dependencies' }, { label: '插件配置', href: '/plugins' }],
         components: [
           { type: 'form', title: '从文件更换内置插件', action: 'market.install-local', result: true, fields: [
             { key: 'name', label: '完整 npm 包名', required: true }, { key: 'version', label: '完整版本号', required: true },
@@ -897,6 +945,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           const name = nameOf(input.name)
           const current = installedFor(name)
           if (!current) throw new Error('该插件尚未安装')
+          if (current.sourceManaged) throw new Error('请在插件源码仓库中更新此插件')
           return track(name, 'update', typeof input.version === 'string' ? input.version : undefined, async (step, progress) => {
             const version = await versionOf(name, input.version)
             if (version === (current.pendingVersion ?? current.version)) throw new Error(`已是 ${version} 版本`)
@@ -924,7 +973,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           return track(name, 'rollback', undefined, async () => {
             const id = manager.builtinId(name)
             const result = object(await (id ? manager.resetVersion(id) : manager.resetMarketVersion(name)))
-            return { ...result, message: result.restartRequired ? '重启后使用上一版本' : '已撤销待应用的版本' }
+            return { ...result, message: result.restartRequired ? '重启后使用上一版本' : '版本选择已生效' }
           })
         },
         'market.retain-bundle': input => {

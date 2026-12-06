@@ -1,10 +1,12 @@
 import View0 from './MarketPage.vue'
+import Dependencies from './DependenciesPage.vue'
 import { createApp, h, shallowRef, type Component } from 'vue'
 import ElementPlus from 'element-plus'
 import type { Page } from '@auto-mas/plugin-sdk/web/api'
 
 const views: Record<string, Component> = {
   'builtin:market': View0,
+  'builtin:market-dependencies': Dependencies,
 }
 
 type PageContext = { page: Page; refresh: number; changed(): void; navigate(href: string): void }

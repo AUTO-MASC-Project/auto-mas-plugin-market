@@ -5,6 +5,7 @@ import { ElDialog, ElIcon, ElProgress, ElResult } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
 import 'element-plus/es/components/progress/style/css'
 import 'element-plus/es/components/result/style/css'
+import RestartPrompt from './RestartPrompt.vue'
 import WidgetSection from '@auto-mas/plugin-sdk/web/WidgetSection.vue'
 import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
 
@@ -15,7 +16,7 @@ type Item = {
 }
 type Installed = {
   id: string; name: string; title: string; version?: string; pendingVersion?: string; description: string
-  enabled: boolean; status: string; builtin: boolean; required: boolean; canUninstall: boolean
+  enabled: boolean; status: string; sourceManaged?: boolean; builtin: boolean; required: boolean; canUninstall: boolean
 }
 type Operation = {
   id: string; name: string; kind: Kind; version?: string; state: 'running' | 'success' | 'error'
@@ -45,6 +46,8 @@ const applied = ref('')
 const category = ref('all')
 const items = shallowRef<Item[]>([])
 const state = shallowRef<State>()
+const restartPrompt = ref(false)
+const hasPending = computed(() => state.value?.installed.some(plugin => plugin.pendingVersion))
 const searching = ref(false)
 const searchError = ref('')
 const searchEndpoint = ref('')
@@ -103,7 +106,7 @@ const cards = computed<Card[]>(() => {
       ...item, installed,
       downloaded: current?.downloads.filter(entry => entry.name === item.name).map(entry => entry.version) ?? [],
       operation: running.value.find(operation => operation.name === item.name),
-      updatable: !!installed && !!active && !!target && /^\d/.test(target) && compare(target, active) > 0,
+      updatable: !!installed && !installed.sourceManaged && !!active && !!target && /^\d/.test(target) && compare(target, active) > 0,
     }
   }
   for (const item of items.value) byName.set(item.name, decorate(item))
@@ -209,6 +212,13 @@ const versions = shallowRef<Versions>()
 const versionsLoading = ref(false)
 const versionsError = ref('')
 const submitting = ref(false)
+watch(() => state.value?.installed, (current, previous) => {
+  if (!current || !previous || submitting.value) return
+  const staged = new Map(previous.map(plugin => [plugin.id, plugin.pendingVersion]))
+  if (current.some(plugin => plugin.pendingVersion && plugin.pendingVersion !== staged.get(plugin.id))) {
+    restartPrompt.value = true
+  }
+})
 const tracked = computed(() => {
   const id = pending.value?.operationId
   if (id) return state.value?.operations.find(operation => operation.id === id)
@@ -284,7 +294,8 @@ async function confirm() {
   }
   void follow()
   try {
-    await request
+    const result = await request as { restartRequired?: boolean }
+    if (result?.restartRequired) restartPrompt.value = true
     emit('changed')
   } catch (cause) {
     current.error = errorMessage(cause)
@@ -304,12 +315,12 @@ const warning = computed(() => {
   const card = current.card
   switch (current.kind) {
     case 'install': return card.installed?.builtin || manualBuiltin(card.name)
-      ? '官方插件版本会暂存到数据目录，重启服务后生效。'
+      ? '安装后可即时切换的插件会直接生效。'
       : '第三方插件安装后默认停用。启用后，插件会以 AUTO-MASC 后端的账户权限运行，请只安装你信任的插件。'
-    case 'update': return '新版本会先暂存，重启服务后生效。若新版本启动失败，会自动回退到当前版本。'
+    case 'update': return '更新后将重新加载插件并保留当前配置。需要重启时可选择稍后应用。'
     case 'download': return '只下载并校验归档，不会登记或运行插件。之后可以离线安装。'
     case 'uninstall': return '将停用并注销此插件，删除其配置和暂存文件。此操作无法撤销。'
-    case 'rollback': return card.installed?.pendingVersion ? '将撤销待应用的版本，保持当前版本。' : '重启服务后将使用上一版本。'
+    case 'rollback': return card.installed?.pendingVersion ? '将撤销待应用的版本，保持当前版本。' : '将恢复上一版本。需要重启时可以稍后应用。'
     case 'remove-download': return '将删除本地保存的插件归档。'
   }
   return ''
@@ -325,9 +336,12 @@ function closeDialog() {
 
 <template>
   <div class="market-page">
+    <RestartPrompt v-model="restartPrompt" />
     <div class="market-toolbar" role="search" aria-label="搜索插件">
       <el-input v-model="search" :prefix-icon="Search" clearable aria-label="搜索插件" placeholder="搜索插件名称、简介或关键词" @keyup.enter="applied = search.trim()" />
       <el-button :icon="Refresh" :loading="searching" @click="loadItems(); loadState()">刷新</el-button>
+      <el-button @click="emit('navigate', '/market/dependencies')">依赖管理</el-button>
+      <el-button v-if="hasPending" @click="restartPrompt = true">重启应用待生效版本</el-button>
       <el-button :icon="Plus" @click="openManual">按包名安装</el-button>
       <el-button :icon="List" @click="showHistory = !showHistory">
         操作记录<span v-if="running.length" class="market-running-count">{{ running.length }}</span>
@@ -425,7 +439,7 @@ function closeDialog() {
                 <el-button v-if="card.updatable" type="primary" size="small" :icon="Upload" :disabled="!!card.operation" @click="open('update', card)">
                   更新到 v{{ card.recommended ?? card.version }}
                 </el-button>
-                <el-button v-else size="small" :icon="Upload" :disabled="!!card.operation" @click="open('update', card)">切换版本</el-button>
+                <el-button v-else-if="!card.installed.sourceManaged" size="small" :icon="Upload" :disabled="!!card.operation" @click="open('update', card)">切换版本</el-button>
                 <el-button v-if="card.installed.pendingVersion" size="small" :icon="RefreshLeft" :disabled="!!card.operation" @click="open('rollback', card)">撤销更新</el-button>
                 <el-button size="small" :icon="Setting" tag="a" :href="`/plugins?plugin=${encodeURIComponent(card.installed.id)}`"
                   @click.prevent="emit('navigate', `/plugins?plugin=${encodeURIComponent(card.installed!.id)}`)">配置</el-button>
