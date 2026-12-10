@@ -355,6 +355,11 @@ async function readMarketItem(candidate: SearchCandidate, registry: string, requ
 type MarketVersions = { name: string; latest?: string; recommended?: string | null; tags: Record<string, string>; versions: { version: string; deprecated?: boolean }[] }
 type CatalogEntry = { item: MarketItem; text: string[]; history?: MarketVersions; legacyRow?: JsonRecord }
 
+function stableVersion(published: MarketVersions) {
+  const stable = published.versions.filter(item => !item.deprecated && !item.version.split('+')[0].includes('-'))
+  return stable.find(item => item.version === published.latest)?.version ?? stable[0]?.version
+}
+
 function catalogVersions(name: string, row: JsonRecord, current?: string): MarketVersions | undefined {
   if (!Array.isArray(row.versions) || !row.versions.length) return
   const versions = row.versions.map(value => {
@@ -783,31 +788,50 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         return updating && !installed.restartRequired ? { name, version, source: installed.source, restartRequired: false, message: '已切换版本' } : installed
       }
 
-      async function latestStable(name: string, registry?: string) {
-        const published = await packageVersions(name, fetch, { registry, timeout: config.registry.timeout, signal: lifecycle.signal })
-        const stable = published.versions.filter(item => !item.deprecated && !item.version.split('+')[0].includes('-'))
-        return stable.find(item => item.version === published.latest)?.version ?? stable[0]?.version
+      function marketManaged(plugin: PluginSummary) {
+        const name = plugin.packageName
+        const builtin = manager.builtinId(name)
+        return !plugin.sourceManaged && validName(name) && (builtin ? builtin === plugin.id : !!plugin.marketInstalled)
       }
+
+      async function latestStable(name: string) {
+        return stableVersion(await packageVersions(name, fetch, {
+          registry: (await registry()).registry, timeout: config.registry.timeout, signal: lifecycle.signal,
+        }))
+      }
+
+      type VersionCheck = { latest?: string; updateError?: string }
+      const versionChecks = new Map<string, { until: number; result: Promise<VersionCheck> }>()
+      function checkVersion(name: string, refresh: boolean, history?: MarketVersions) {
+        const cached = versionChecks.get(name)
+        if (cached && (cached.until === Infinity || !refresh && cached.until > Date.now())) return cached.result
+        if (!refresh && history) return { latest: stableVersion(history) }
+        const check = {
+          until: Infinity,
+          result: latestStable(name).then<VersionCheck, VersionCheck>(latest => ({ latest }), cause => ({
+            updateError: cause instanceof Error ? cause.message : String(cause),
+          })).finally(() => { check.until = Date.now() + 60_000 }),
+        }
+        versionChecks.set(name, check)
+        return check.result
+      }
+
       async function upgradeInstalled(choices?: Map<string, string>): Promise<MarketUpgradeResult> {
         const result: MarketUpgradeResult = { updated: 0, skipped: 0, restartRequired: false, failures: [] }
-        const candidates = new Map(manager.list().flatMap(plugin => {
-          const name = plugin.packageName
-          const builtin = manager.builtinId(name)
-          return (!choices || choices.has(plugin.id)) && !plugin.sourceManaged && validName(name) && exactVersion(plugin.version) && (plugin.marketInstalled || (builtin && builtin === plugin.id))
-            ? [[name, plugin] as const] : []
-        }))
+        const candidates = new Map(manager.list()
+          .filter(plugin => (!choices || choices.has(plugin.id)) && marketManaged(plugin) && exactVersion(plugin.version))
+          .map(plugin => [plugin.packageName, plugin] as const))
         if (choices) result.skipped = choices.size - candidates.size
-        const source = !choices && candidates.size ? (await registry()).registry : undefined
         for (const [name, plugin] of candidates) {
           lifecycle.signal.throwIfAborted()
           try {
             const target = choices?.get(plugin.id)
             await track(name, 'update', target, async (step, progress) => {
-              const version = target ?? await latestStable(name, source)
+              const version = target ?? await latestStable(name)
               const activePlugin = manager.list().find(current => current.id === plugin.id && current.packageName === name)
-              if (!activePlugin || !exactVersion(activePlugin.version)) {
+              if (!activePlugin || !marketManaged(activePlugin) || !exactVersion(activePlugin.version)) {
                 result.skipped++
-                return { message: '插件已不在安装列表' }
+                return { message: '插件已无法通过市场更新' }
               }
               const current = [activePlugin.version, activePlugin.pendingVersion].filter(exactVersion)
               if (!version || current.some(active => compareVersions(version, active) <= 0)) {
@@ -842,19 +866,28 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         id: 'market-dependencies', path: '/market/dependencies', parent: '/market', title: '依赖管理', icon: 'market',
         view: 'builtin:market-dependencies', links: [{ label: '插件市场', href: '/market' }], components: [],
       }, {
-        'market.dependencies': async () => {
-          let error: string | undefined
-          const items = await search('').catch(cause => { error = String(cause); return [] })
-          const latest = new Map(items.map(item => [item.name, item.recommended === undefined ? item.version : item.recommended]))
-          const plugins = manager.list().map(plugin => {
-            const current = plugin.pendingVersion ?? plugin.version
-            const target = latest.get(plugin.packageName)
-            const managed = !plugin.sourceManaged && (plugin.marketInstalled || manager.builtinId(plugin.packageName) === plugin.id)
+        'market.dependencies': async input => {
+          const installed = manager.list()
+          const refresh = input.refresh === true
+          const targets = [...new Set(installed.filter(plugin => marketManaged(plugin) && exactVersion(plugin.version))
+            .map(plugin => plugin.packageName))]
+          const needsCatalog = !refresh && targets.some(name => (versionChecks.get(name)?.until ?? 0) <= Date.now())
+          const index = needsCatalog ? await catalog?.read().catch(() => undefined) : undefined
+          const checks = new Map<string, VersionCheck>()
+          for (let offset = 0; offset < targets.length; offset += manifestConcurrency) {
+            lifecycle.signal.throwIfAborted()
+            await Promise.all(targets.slice(offset, offset + manifestConcurrency).map(async name => {
+              checks.set(name, await checkVersion(name, refresh, index?.get(name)?.history))
+            }))
+          }
+          return { plugins: installed.map(plugin => {
+            const managed = marketManaged(plugin)
+            const { latest, updateError } = managed ? checks.get(plugin.packageName) ?? {} : {}
+            const current = [plugin.version, plugin.pendingVersion].filter(exactVersion)
+            const update = latest && current.length && current.every(active => compareVersions(latest, active) > 0) ? latest : undefined
             return { id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
-              status: plugin.status, pending: plugin.pendingVersion, source: !managed, latest: target,
-              update: managed && exactVersion(current) && exactVersion(target) && compareVersions(target, current) > 0 ? target : undefined }
-          })
-          return { plugins, error }
+              status: plugin.status, pending: plugin.pendingVersion, source: !!plugin.sourceManaged, managed, latest, update, updateError }
+          }) }
         },
       }, {
         'market.update-selected': async input => {
