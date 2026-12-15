@@ -9,13 +9,14 @@ import RestartPrompt from './RestartPrompt.vue'
 import WidgetSection from '@auto-mas/plugin-sdk/web/WidgetSection.vue'
 import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
 
+type PendingApply = 'idle-switch' | 'auto-restart' | 'restart'
 type Kind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
 type Item = {
   name: string; version: string; recommended?: string | null; description: string; publisher: string; updated: string; keywords?: string[]
   links?: Record<string, string>; downloads?: number; category?: string; categoryId?: string; status?: string; statusId?: string
 }
 type Installed = {
-  id: string; name: string; title: string; version?: string; pendingVersion?: string; description: string
+  id: string; name: string; title: string; version?: string; pendingVersion?: string; pendingApply?: PendingApply; description: string
   enabled: boolean; status: string; sourceManaged?: boolean; builtin: boolean; required: boolean; canUninstall: boolean
 }
 type Operation = {
@@ -36,6 +37,7 @@ const props = defineProps<{ page: Page; refresh: number }>()
 const emit = defineEmits<{ changed: []; navigate: [href: string] }>()
 
 const prefix = 'auto-mas-plugin-'
+const pendingLabels: Record<PendingApply, string> = { 'idle-switch': '任务结束后切换到', 'auto-restart': '空闲时自动重启并切换到', restart: '重启后' }
 const labels: Record<Kind, string> = { download: '下载', install: '安装', update: '更新', uninstall: '卸载', rollback: '回退', 'remove-download': '删除下载' }
 const statusTypes: Record<string, 'success' | 'warning' | 'info' | 'danger' | 'primary'> = {
   stable: 'success', beta: 'primary', 'testing-welcome': 'warning', developing: 'warning', discouraged: 'danger', other: 'info',
@@ -47,7 +49,7 @@ const category = ref('all')
 const items = shallowRef<Item[]>([])
 const state = shallowRef<State>()
 const restartPrompt = ref(false)
-const hasPending = computed(() => state.value?.installed.some(plugin => plugin.pendingVersion))
+const hasPending = computed(() => state.value?.installed.some(plugin => plugin.pendingApply === 'restart'))
 const searching = ref(false)
 const searchError = ref('')
 const searchEndpoint = ref('')
@@ -215,7 +217,7 @@ const submitting = ref(false)
 watch(() => state.value?.installed, (current, previous) => {
   if (!current || !previous || submitting.value) return
   const staged = new Map(previous.map(plugin => [plugin.id, plugin.pendingVersion]))
-  if (current.some(plugin => plugin.pendingVersion && plugin.pendingVersion !== staged.get(plugin.id))) {
+  if (current.some(plugin => plugin.pendingApply === 'restart' && plugin.pendingVersion !== staged.get(plugin.id))) {
     restartPrompt.value = true
   }
 })
@@ -317,10 +319,10 @@ const warning = computed(() => {
     case 'install': return card.installed?.builtin || manualBuiltin(card.name)
       ? '安装后可即时切换的插件会直接生效。'
       : '第三方插件安装后默认停用。启用后，插件会以 AUTO-MASC 后端的账户权限运行，请只安装你信任的插件。'
-    case 'update': return '更新后将重新加载插件并保留当前配置。需要重启时可选择稍后应用。'
+    case 'update': return '更新后将重新加载插件并保留当前配置。有任务运行时会在任务结束后切换。'
     case 'download': return '只下载并校验归档，不会登记或运行插件。之后可以离线安装。'
     case 'uninstall': return '将停用并注销此插件，删除其配置和暂存文件。此操作无法撤销。'
-    case 'rollback': return card.installed?.pendingVersion ? '将撤销待应用的版本，保持当前版本。' : '将恢复上一版本。需要重启时可以稍后应用。'
+    case 'rollback': return card.installed?.pendingVersion ? '将撤销待应用的版本，保持当前版本。' : '将恢复上一版本并重新加载插件。'
     case 'remove-download': return '将删除本地保存的插件归档。'
   }
   return ''
@@ -407,7 +409,7 @@ function closeDialog() {
               <el-tag v-if="card.installed" size="small" type="success" effect="plain">
                 已安装 {{ card.installed.version ? `v${card.installed.version}` : '' }}
               </el-tag>
-              <el-tag v-if="card.installed?.pendingVersion" size="small" type="warning" effect="plain">重启后 v{{ card.installed.pendingVersion }}</el-tag>
+              <el-tag v-if="card.installed?.pendingVersion" size="small" type="warning" effect="plain">{{ pendingLabels[card.installed.pendingApply ?? 'restart'] }} v{{ card.installed.pendingVersion }}</el-tag>
               <el-tag v-if="card.updatable" size="small" type="primary">可更新</el-tag>
               <el-tag v-if="card.downloaded.length && !card.installed" size="small" type="info" effect="plain">已下载 v{{ card.downloaded[0] }}</el-tag>
               <el-tag v-if="card.status" size="small" :type="statusTypes[card.statusId ?? 'other']" effect="light">{{ card.status }}</el-tag>

@@ -10,20 +10,22 @@ type Row = {
   version?: string
   latest?: string
   pending?: string
+  pendingApply?: 'idle-switch' | 'auto-restart' | 'restart'
   update?: string
   updateError?: string
   status: string
   source: boolean
   managed: boolean
 }
-type Result = { updated: number; skipped: number; restartRequired: boolean; failures: { name: string; reason: string }[] }
+type Result = { updated: number; skipped: number; restartRequired: boolean; deferred?: boolean; autoRestart?: boolean; failures: { name: string; reason: string }[] }
 type UpdateAction = { kind: 'all' | 'selected' } | { kind: 'row'; id: string }
 const props = defineProps<{ refresh: number }>()
 const rows = ref<Row[]>([])
 const selected = ref<string[]>([])
 const eligible = computed(() => rows.value.filter(row => row.update && row.managed))
 const choices = computed(() => eligible.value.filter(row => selected.value.includes(row.id)))
-const pending = computed(() => rows.value.filter(row => row.pending))
+const pending = computed(() => rows.value.filter(row => row.pending && (row.pendingApply ?? 'restart') === 'restart'))
+const pendingLabels = { 'idle-switch': '任务结束后切换', 'auto-restart': '空闲时自动重启', restart: '待重启' }
 const updating = ref<UpdateAction>()
 const changing = ref(false)
 const busy = computed(() => !!updating.value || changing.value)
@@ -143,6 +145,8 @@ function selectAll(event: Event) {
     <p v-if="updating && !result" class="message" role="status">正在更新插件…</p>
     <div v-if="result" role="status">
       更新 {{ result.updated }} 项，跳过 {{ result.skipped }} 项，失败 {{ result.failures.length }} 项。
+      <template v-if="result.deferred">部分插件将在任务结束后自动切换。</template>
+      <template v-if="result.autoRestart">部分插件需要重启，Runtime 空闲时将自动重启。</template>
       <ul v-if="result.failures.length" class="failures">
         <li v-for="failure in result.failures" :key="failure.name">{{ failure.name }} · {{ failure.reason }}</li>
       </ul>
@@ -166,7 +170,7 @@ function selectAll(event: Event) {
             <td>{{ row.version || '未知' }}</td>
             <td>{{ row.latest || '—' }}</td>
             <td>
-              <span v-if="row.pending">{{ row.pending }} 待重启</span>
+              <span v-if="row.pending">{{ row.pending }} {{ pendingLabels[row.pendingApply ?? 'restart'] }}</span>
               <span v-else-if="row.source">本地源码</span>
               <span v-else-if="!row.managed">非市场管理</span>
               <span v-else-if="row.update" class="available">可更新</span>

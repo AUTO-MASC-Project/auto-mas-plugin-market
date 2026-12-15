@@ -602,9 +602,11 @@ export async function removeStagedPackages(dataDir: string, name: string) {
   return removed
 }
 
+type PendingApply = 'idle-switch' | 'auto-restart' | 'restart'
 type PluginSummary = { id: string; name: string; label?: string; sourceManaged?: boolean; packageName: string; version?: string; pendingVersion?: string;
+  pendingApply?: PendingApply;
   description: string; enabled: boolean; canUninstall?: boolean; marketInstalled?: boolean; required: boolean; status: string }
-type PluginManager = { restartForUpdates?(): unknown; install: Register; uninstall(id: string): Promise<void>; list(): PluginSummary[]; builtinId(name: string): string | undefined;
+type PluginManager = { restartForUpdates?(): unknown; holdUpdates?(): () => void; install: Register; uninstall(id: string): Promise<void>; list(): PluginSummary[]; builtinId(name: string): string | undefined;
   useVersion(id: string, version: string, archive?: string, packageName?: string): Promise<unknown>; resetVersion(id: string): unknown;
   resetMarketVersion(name: string): unknown; retainOptionalBundle(): Promise<unknown> }
 type OperationKind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
@@ -619,7 +621,12 @@ export const marketUpgradesService = 'mas.market.upgrades'
 export type MarketUpgradeResult = {
   updated: number
   skipped: number
+  /** Only versions that wait for a manual restart. */
   restartRequired: boolean
+  /** Versions that switch after running tasks finish. */
+  deferred?: boolean
+  /** Versions the host applies by restarting once idle. */
+  autoRestart?: boolean
   failures: { name: string; reason: string }[]
 }
 export interface MarketUpgrades {
@@ -659,6 +666,21 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         }, config.search.endpoint === automaticEndpoint, async () => (await registry()).registry, config.registry.timeout, lastCatalog),
         bytes => parseCatalog(bytes, config.search.endpoint === automaticEndpoint)) : undefined
 
+      // Hosts hold staged versions while the market works, so the market never switches or restarts under its own request.
+      const holds = new Set<() => void>()
+      function hold() {
+        const release = manager.holdUpdates?.() ?? (() => {})
+        let held = true
+        const done = () => {
+          if (!held) return
+          held = false
+          holds.delete(done)
+          release()
+        }
+        holds.add(done)
+        return done
+      }
+      ctx.effect(() => () => { for (const done of [...holds]) done() })
       const operations = new Map<string, Operation>()
       const history: Operation[] = []
       const busy = (name: string) => [...operations.values()].some(operation => operation.name === name && operation.state === 'running')
@@ -680,6 +702,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           }
         }
         step(`开始${operationLabels[kind]} ${name}${version ? `@${version}` : ''}`)
+        const release = hold()
         try {
           const result = await work(step, progress)
           operation.state = 'success'
@@ -695,16 +718,29 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           operation.finished = new Date().toISOString()
           operation.progress = undefined
           operations.delete(operation.id)
+          release()
           runtime.publish()
         }
       }
 
+      // Hosts without pendingApply only apply staged versions on restart.
+      const pendingMode = (plugin: PluginSummary): PendingApply | undefined => plugin.pendingVersion ? plugin.pendingApply ?? 'restart' : undefined
+      function applied(name: string, switched: string) {
+        const builtin = manager.builtinId(name)
+        const plugin = manager.list().find(current => builtin ? current.id === builtin : current.packageName === name)
+        switch (plugin && pendingMode(plugin)) {
+          case 'idle-switch': return { restartRequired: false, deferred: true, message: '已暂存，任务结束后自动切换到新版本' }
+          case 'auto-restart': return { restartRequired: false, autoRestart: true, message: '已暂存，空闲时自动重启以应用新版本' }
+          case 'restart': return { restartRequired: true, message: '已暂存，重启后应用新版本' }
+          default: return { restartRequired: false, message: switched }
+        }
+      }
       const installedPlugins = () => manager.list().flatMap(plugin => {
         const builtin = manager.builtinId(plugin.packageName)
         if (builtin && builtin !== plugin.id) return []
         if (!builtin && !(plugin.canUninstall && discoverableName(plugin.packageName))) return []
         return [{ id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
-          pendingVersion: plugin.pendingVersion, description: plugin.description, enabled: plugin.enabled, status: plugin.status,
+          pendingVersion: plugin.pendingVersion, pendingApply: pendingMode(plugin), description: plugin.description, enabled: plugin.enabled, status: plugin.status,
           sourceManaged: plugin.sourceManaged, builtin: !!builtin, required: plugin.required, canUninstall: !builtin && !!plugin.canUninstall }]
       })
       const installedFor = (name: string) => {
@@ -780,12 +816,12 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         step(builtin ? '暂存官方插件版本' : '验证归档并登记插件')
         if (builtin) {
           const result = object(await manager.useVersion(builtin, version, body.toString('base64'), name))
-          return { ...result, message: result.restartRequired === false ? '已切换版本' : '已暂存，重启后应用新版本' }
+          return { ...result, ...applied(name, '已切换版本') }
         }
         const updating = installedFor(name)?.version
         const installed = await installMarketPlugin(dataDir, name, version, (label, source) => manager.install(label, source), fetch,
           { archive: body, signal: lifecycle.signal })
-        return updating && !installed.restartRequired ? { name, version, source: installed.source, restartRequired: false, message: '已切换版本' } : installed
+        return updating ? { name, version, source: installed.source, ...applied(name, '已切换版本') } : installed
       }
 
       function marketManaged(plugin: PluginSummary) {
@@ -842,6 +878,8 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
               const installed = await install(name, version, step, progress)
               result.updated++
               result.restartRequired ||= object(installed).restartRequired === true
+              result.autoRestart ||= object(installed).autoRestart === true
+              result.deferred ||= object(installed).deferred === true
               return installed
             })
           } catch (error) {
@@ -855,7 +893,11 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
       let batch: Promise<MarketUpgradeResult> | undefined
       function runBatch(choices?: Map<string, string>) {
         if (batch) throw new Error('批量更新正在进行')
-        return batch = upgradeInstalled(choices).finally(() => { batch = undefined })
+        const release = hold()
+        return batch = upgradeInstalled(choices).finally(() => {
+          batch = undefined
+          release()
+        })
       }
       const upgrades: MarketUpgrades = {
         upgradeAll: () => runBatch(),
@@ -886,7 +928,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
             const current = [plugin.version, plugin.pendingVersion].filter(exactVersion)
             const update = latest && current.length && current.every(active => compareVersions(latest, active) > 0) ? latest : undefined
             return { id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
-              status: plugin.status, pending: plugin.pendingVersion, source: !!plugin.sourceManaged, managed, latest, update, updateError }
+              status: plugin.status, pending: plugin.pendingVersion, pendingApply: pendingMode(plugin), source: !!plugin.sourceManaged, managed, latest, update, updateError }
           }) }
         },
       }, {
@@ -1006,7 +1048,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           return track(name, 'rollback', undefined, async () => {
             const id = manager.builtinId(name)
             const result = object(await (id ? manager.resetVersion(id) : manager.resetMarketVersion(name)))
-            return { ...result, message: result.restartRequired ? '重启后使用上一版本' : '版本选择已生效' }
+            return { ...result, ...applied(name, '版本选择已生效') }
           })
         },
         'market.retain-bundle': input => {
