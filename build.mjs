@@ -31,3 +31,9 @@ await viteBuild({ root, base: './', configFile: false, logLevel: 'warn', publicD
     emptyOutDir: true, outDir: join(dist, 'client'), license: { fileName: 'THIRD-PARTY-LICENSES.md' },
     lib: { entry: join(root, 'client', client + '.ts'), formats: ['es'], fileName: () => client + '.js', cssFileName: 'style' },
   } })
+// The standalone catalog page (served next to a static index.json) ships its own Element Plus styles and theme tokens.
+await viteBuild({ root, base: './', configFile: false, logLevel: 'warn', publicDir: false, plugins: [vue()],
+  define: { 'process.env.NODE_ENV': JSON.stringify('production') }, build: {
+    emptyOutDir: true, outDir: join(dist, 'catalog'), license: { fileName: 'THIRD-PARTY-LICENSES.md' },
+    lib: { entry: join(root, 'client', 'standalone.ts'), formats: ['es'], fileName: () => 'standalone.js', cssFileName: 'style' },
+  } })

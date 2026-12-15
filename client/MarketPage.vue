@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, inject, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Box, Download, Delete, Refresh, RefreshLeft, Search, Setting, Upload, List, Plus } from '@element-plus/icons-vue'
 import { ElDialog, ElIcon, ElProgress, ElResult } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
@@ -7,7 +7,9 @@ import 'element-plus/es/components/progress/style/css'
 import 'element-plus/es/components/result/style/css'
 import RestartPrompt from './RestartPrompt.vue'
 import WidgetSection from '@auto-mas/plugin-sdk/web/WidgetSection.vue'
-import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
+import { errorMessage, type Page } from '@auto-mas/plugin-sdk/web/api'
+import { officialPackage } from '../src/lib/catalog.ts'
+import { marketApi, runtimeApi } from './api.ts'
 
 type PendingApply = 'idle-switch' | 'auto-restart' | 'restart'
 type Kind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
@@ -27,7 +29,9 @@ type State = {
   installed: Installed[]
   downloads: { name: string; version: string; size: number; downloaded: string }[]
   operations: Operation[]
-  settings: { registry: string; registrySource: string; searchEndpoint: string; proxy: boolean; registryTimeout: number; searchTimeout: number }
+  settings: { registry: string; registrySource: string; searchEndpoint: string; proxy: boolean; registryTimeout: number; searchTimeout: number
+    /** A static catalog page: browsing only, installs happen in MASC. */
+    catalogOnly?: boolean; catalogUpdated?: string }
   categories: { id: string; label: string }[]
 }
 type Card = Item & { installed?: Installed; downloaded: string[]; operation?: Operation; updatable: boolean }
@@ -35,6 +39,7 @@ type Versions = { latest?: string; recommended?: string | null; tags: Record<str
 
 const props = defineProps<{ page: Page; refresh: number }>()
 const emit = defineEmits<{ changed: []; navigate: [href: string] }>()
+const { query, act } = inject(marketApi, runtimeApi)
 
 const prefix = 'auto-mas-plugin-'
 const pendingLabels: Record<PendingApply, string> = { 'idle-switch': '任务结束后切换到', 'auto-restart': '空闲时自动重启并切换到', restart: '重启后' }
@@ -50,6 +55,8 @@ const items = shallowRef<Item[]>([])
 const state = shallowRef<State>()
 const restartPrompt = ref(false)
 const hasPending = computed(() => state.value?.installed.some(plugin => plugin.pendingApply === 'restart'))
+const catalogOnly = computed(() => state.value?.settings.catalogOnly === true)
+const copied = ref('')
 const searching = ref(false)
 const searchError = ref('')
 const searchEndpoint = ref('')
@@ -89,6 +96,10 @@ const title = (card: Card) => card.installed?.builtin && card.installed.title ? 
 const avatar = (card: Card) => (title(card).split('-').at(-1)?.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase()
 const scope = (name: string) => name.startsWith('@') ? name.slice(0, name.indexOf('/')) : ''
 const host = (url: string) => URL.parse(url)?.host ?? url
+const formatDate = (value: string) => {
+  const time = Date.parse(value)
+  return Number.isFinite(time) ? new Date(time).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : value
+}
 const formatTime = (value: string) => {
   const time = Date.parse(value)
   return Number.isFinite(time) ? new Date(time).toLocaleTimeString('zh-CN', { hour12: false }) : ''
@@ -138,9 +149,12 @@ const filters = computed(() => {
   const market = list.filter(card => items.value.some(item => item.name === card.name))
   const groups = [
     { id: 'all', label: '全部插件', count: market.length },
-    { id: 'installed', label: '已安装', count: list.filter(card => card.installed).length },
-    { id: 'updates', label: '可更新', count: list.filter(card => card.updatable).length },
-    { id: 'downloaded', label: '已下载', count: list.filter(card => card.downloaded.length).length },
+    { id: 'official', label: '官方插件', count: market.filter(card => officialPackage(card.name)).length },
+    ...catalogOnly.value ? [] : [
+      { id: 'installed', label: '已安装', count: list.filter(card => card.installed).length },
+      { id: 'updates', label: '可更新', count: list.filter(card => card.updatable).length },
+      { id: 'downloaded', label: '已下载', count: list.filter(card => card.downloaded.length).length },
+    ],
   ]
   const categories = (state.value?.categories ?? []).map(entry => ({ ...entry, count: market.filter(card => card.categoryId === entry.id).length }))
   const other = market.filter(card => !card.categoryId || card.categoryId === 'other').length
@@ -152,6 +166,7 @@ const visible = computed(() => {
   const market = list.filter(card => items.value.some(item => item.name === card.name))
   switch (category.value) {
     case 'all': return market
+    case 'official': return market.filter(card => officialPackage(card.name))
     case 'installed': return list.filter(card => card.installed)
     case 'updates': return list.filter(card => card.updatable)
     case 'downloaded': return list.filter(card => card.downloaded.length)
@@ -189,6 +204,16 @@ async function loadItems() {
       searchRequest = undefined
       searching.value = false
     }
+  }
+}
+
+async function copySource() {
+  const address = searchEndpoint.value || state.value?.settings.searchEndpoint || ''
+  try {
+    await navigator.clipboard.writeText(address)
+    copied.value = '已复制源地址'
+  } catch {
+    copied.value = address
   }
 }
 
@@ -329,6 +354,18 @@ const warning = computed(() => {
 })
 const manualBuiltin = (name: string) => name.startsWith('@auto-mas/')
 
+const history = shallowRef<{ card: Card; versions?: Versions; error?: string }>()
+async function openVersions(card: Card) {
+  history.value = { card }
+  let result: { versions?: Versions; error?: string }
+  try {
+    result = { versions: await query('market.versions', { name: card.name }) as Versions }
+  } catch (cause) {
+    result = { error: errorMessage(cause) }
+  }
+  if (history.value?.card.name === card.name) history.value = { card, ...result }
+}
+
 function closeDialog() {
   versionRequest?.abort()
   dialog.value = false
@@ -342,15 +379,23 @@ function closeDialog() {
     <div class="market-toolbar" role="search" aria-label="搜索插件">
       <el-input v-model="search" :prefix-icon="Search" clearable aria-label="搜索插件" placeholder="搜索插件名称、简介或关键词" @keyup.enter="applied = search.trim()" />
       <el-button :icon="Refresh" :loading="searching" @click="loadItems(); loadState()">刷新</el-button>
-      <el-button @click="emit('navigate', '/market/dependencies')">依赖管理</el-button>
-      <el-button v-if="hasPending" @click="restartPrompt = true">重启应用待生效版本</el-button>
-      <el-button :icon="Plus" @click="openManual">按包名安装</el-button>
-      <el-button :icon="List" @click="showHistory = !showHistory">
-        操作记录<span v-if="running.length" class="market-running-count">{{ running.length }}</span>
-      </el-button>
+      <el-button v-if="catalogOnly" type="primary" @click="copySource">复制源地址</el-button>
+      <template v-else>
+        <el-button @click="emit('navigate', '/market/dependencies')">依赖管理</el-button>
+        <el-button v-if="hasPending" @click="restartPrompt = true">重启应用待生效版本</el-button>
+        <el-button :icon="Plus" @click="openManual">按包名安装</el-button>
+        <el-button :icon="List" @click="showHistory = !showHistory">
+          操作记录<span v-if="running.length" class="market-running-count">{{ running.length }}</span>
+        </el-button>
+      </template>
     </div>
 
-    <div v-if="state" class="market-sources" aria-label="插件源">
+    <div v-if="state && catalogOnly" class="market-sources" aria-label="插件源">
+      <span title="在 MASC 插件市场的搜索地址中填写此地址">源地址 <b>{{ searchEndpoint || state.settings.searchEndpoint }}</b></span>
+      <span v-if="state.settings.catalogUpdated">内容更新 {{ formatDate(state.settings.catalogUpdated) }}</span>
+      <span v-if="copied" role="status">{{ copied }}</span>
+    </div>
+    <div v-else-if="state" class="market-sources" aria-label="插件源">
       <span title="插件的下载源">下载源 <b>{{ host(state.settings.registry) || '不可用' }}</b> · {{ state.settings.registrySource }}</span>
       <span title="用于搜索插件市场的网址">搜索 <b>{{ host(searchEndpoint || state.settings.searchEndpoint) || '不可用' }}</b></span>
       <span v-if="state.settings.proxy">搜索代理已启用</span>
@@ -414,7 +459,7 @@ function closeDialog() {
               <el-tag v-if="card.downloaded.length && !card.installed" size="small" type="info" effect="plain">已下载 v{{ card.downloaded[0] }}</el-tag>
               <el-tag v-if="card.status" size="small" :type="statusTypes[card.statusId ?? 'other']" effect="light">{{ card.status }}</el-tag>
               <el-tag v-if="card.category" size="small" type="info" effect="plain">{{ card.category }}</el-tag>
-              <el-tag v-if="card.installed?.builtin" size="small" type="info" effect="plain">官方</el-tag>
+              <el-tag v-if="officialPackage(card.name)" size="small" type="success" effect="dark" title="由 AUTO-MASC 组织发布">官方</el-tag>
             </div>
 
             <p class="market-description">{{ card.description || '作者没有提供简介。' }}</p>
@@ -432,7 +477,8 @@ function closeDialog() {
             </div>
 
             <footer class="market-actions">
-              <template v-if="!card.installed">
+              <el-button v-if="catalogOnly" size="small" :icon="List" @click="openVersions(card)">历史版本</el-button>
+              <template v-else-if="!card.installed">
                 <el-button type="primary" size="small" :icon="Box" :disabled="!!card.operation" @click="open('install', card)">安装</el-button>
                 <el-button v-if="!card.downloaded.length" size="small" :icon="Download" :disabled="!!card.operation" @click="open('download', card)">下载</el-button>
                 <el-button v-else size="small" :icon="Delete" :disabled="!!card.operation" @click="open('remove-download', card)">删除下载</el-button>
@@ -455,7 +501,7 @@ function closeDialog() {
       </section>
     </div>
 
-    <section class="market-advanced">
+    <section v-if="!catalogOnly" class="market-advanced">
       <el-button text :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">{{ showAdvanced ? '收起高级操作' : '高级操作' }}</el-button>
       <div v-if="showAdvanced" class="market-advanced-body">
         <WidgetSection v-for="widget in page.components" :key="widget.action ?? widget.title" :widget="widget" :refresh="refresh"
@@ -510,11 +556,29 @@ function closeDialog() {
         <el-button v-else @click="closeDialog">{{ submitting ? '后台运行' : '关闭' }}</el-button>
       </template>
     </ElDialog>
+
+    <ElDialog :model-value="!!history" :title="history ? `${title(history.card)} 的历史版本` : ''" width="min(440px, calc(100vw - 32px))"
+      @update:model-value="open => { if (!open) history = undefined }">
+      <template v-if="history">
+        <p class="market-confirm-name"><code>{{ history.card.name }}</code></p>
+        <el-alert v-if="history.error" :title="history.error" type="error" :closable="false" show-icon />
+        <p v-else-if="!history.versions" class="market-muted">正在读取版本…</p>
+        <ol v-else class="market-versions">
+          <li v-for="entry in history.versions.versions" :key="entry.version">
+            <code>{{ entry.version }}</code>
+            <el-tag v-if="entry.version === history.versions.latest" size="small" type="primary" effect="plain">最新</el-tag>
+            <el-tag v-if="entry.deprecated" size="small" type="warning" effect="plain">已弃用</el-tag>
+          </li>
+        </ol>
+      </template>
+    </ElDialog>
   </div>
 </template>
 
 <style scoped>
 .market-page { display: grid; gap: 14px; min-width: 0; }
+.market-versions { display: grid; gap: 6px; max-height: 50vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.market-versions li { display: flex; align-items: center; gap: 8px; }
 .market-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 13px;
   border: 1px solid var(--mas-border); border-radius: 12px; background: var(--mas-surface);

@@ -1,0 +1,111 @@
+/* Theme tokens copied from the MASC web console so the standalone catalog matches the Runtime market. */
+@import 'element-plus/dist/index.css';
+
+:root {
+  color-scheme: light;
+  font-family: Inter, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  font-synthesis: none;
+  color: var(--mas-text);
+  background: var(--mas-background);
+  --mas-primary: #4d58dd;
+  --mas-background: #f4f6fb;
+  --mas-surface: #ffffff;
+  --mas-text: #17233c;
+  --mas-muted: #5e6c84;
+  --mas-border: #e2e7f0;
+  --mas-console: #16213a;
+  --mas-console-text: #e1e9fb;
+  --mas-focus: #7885fc;
+  --mas-success: #147258;
+  --mas-warning: #865720;
+  --mas-danger: #a5314b;
+
+  --mas-subtle: color-mix(in srgb, var(--mas-background) 65%, var(--mas-surface));
+  --mas-hover: color-mix(in srgb, var(--mas-primary) 7%, var(--mas-surface));
+  --mas-selected: color-mix(in srgb, var(--mas-primary) 12%, var(--mas-surface));
+  --mas-accent-border: color-mix(in srgb, var(--mas-primary) 30%, var(--mas-border));
+  --mas-secondary-text: color-mix(in srgb, var(--mas-text) 55%, var(--mas-muted));
+  --mas-on-primary: #ffffff;
+  --mas-primary-hover: color-mix(in srgb, var(--mas-primary) 88%, var(--mas-text));
+  --mas-success-bg: color-mix(in srgb, var(--mas-success) 12%, var(--mas-surface));
+  --mas-warning-bg: color-mix(in srgb, var(--mas-warning) 12%, var(--mas-surface));
+  --mas-danger-bg: color-mix(in srgb, var(--mas-danger) 10%, var(--mas-surface));
+  --mas-neutral-bg: color-mix(in srgb, var(--mas-muted) 10%, var(--mas-surface));
+  --mas-console-chrome: color-mix(in srgb, var(--mas-console-text) 5%, var(--mas-console));
+  --mas-console-muted: color-mix(in srgb, var(--mas-console-text) 78%, var(--mas-console));
+  --mas-console-border: color-mix(in srgb, var(--mas-console-text) 15%, var(--mas-console));
+  --mas-console-accent: color-mix(in srgb, var(--mas-primary) 35%, var(--mas-console-text));
+  --mas-console-success: color-mix(in srgb, var(--mas-success) 45%, var(--mas-console-text));
+  --mas-console-danger: color-mix(in srgb, var(--mas-danger) 45%, var(--mas-console-text));
+
+  --muted: var(--mas-muted);
+  --line: var(--mas-border);
+  --el-color-primary: var(--mas-primary);
+  --el-color-primary-light-3: color-mix(in srgb, var(--mas-primary) 78%, var(--mas-surface));
+  --el-color-primary-light-5: color-mix(in srgb, var(--mas-primary) 52%, var(--mas-surface));
+  --el-color-primary-light-7: color-mix(in srgb, var(--mas-primary) 34%, var(--mas-surface));
+  --el-color-primary-light-8: color-mix(in srgb, var(--mas-primary) 21%, var(--mas-surface));
+  --el-color-primary-light-9: var(--mas-hover);
+  --el-color-primary-dark-2: color-mix(in srgb, var(--mas-primary) 84%, var(--mas-text));
+  --el-color-success: var(--mas-success);
+  --el-color-success-light-8: color-mix(in srgb, var(--mas-success) 24%, var(--mas-surface));
+  --el-color-success-light-9: var(--mas-success-bg);
+  --el-color-warning: var(--mas-warning);
+  --el-color-warning-light-8: color-mix(in srgb, var(--mas-warning) 24%, var(--mas-surface));
+  --el-color-warning-light-9: var(--mas-warning-bg);
+  --el-color-danger: var(--mas-danger);
+  --el-color-danger-light-8: color-mix(in srgb, var(--mas-danger) 24%, var(--mas-surface));
+  --el-color-danger-light-9: var(--mas-danger-bg);
+  --el-color-error: var(--el-color-danger);
+  --el-color-error-light-8: var(--el-color-danger-light-8);
+  --el-color-error-light-9: var(--el-color-danger-light-9);
+  --el-color-info: var(--mas-muted);
+  --el-color-info-light-8: var(--mas-border);
+  --el-color-info-light-9: var(--mas-neutral-bg);
+  --el-bg-color: var(--mas-surface);
+  --el-bg-color-overlay: var(--mas-surface);
+  --el-bg-color-page: var(--mas-background);
+  --el-text-color-primary: var(--mas-text);
+  --el-text-color-regular: var(--mas-secondary-text);
+  --el-text-color-secondary: var(--mas-muted);
+  --el-text-color-placeholder: var(--mas-muted);
+  --el-border-color: var(--mas-border);
+  --el-border-color-light: var(--mas-border);
+  --el-border-color-lighter: var(--mas-border);
+  --el-border-color-extra-light: var(--mas-border);
+  --el-border-color-dark: var(--mas-accent-border);
+  --el-fill-color: var(--mas-neutral-bg);
+  --el-fill-color-light: var(--mas-subtle);
+  --el-fill-color-lighter: var(--mas-subtle);
+  --el-fill-color-blank: var(--mas-surface);
+  --el-mask-color: rgb(5 12 27 / 48%);
+  --el-font-family: Inter, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --el-border-radius-base: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --mas-primary: #a2aaff;
+    --mas-background: #121827;
+    --mas-surface: #1b2436;
+    --mas-text: #ebf0fc;
+    --mas-muted: #a6b4cc;
+    --mas-border: #35415a;
+    --mas-console: #101827;
+    --mas-console-text: #e1e9fb;
+    --mas-focus: #aab4ff;
+    --mas-success: #7ad6b0;
+    --mas-warning: #f2bc73;
+    --mas-danger: #ff9caf;
+    --mas-on-primary: #192139;
+  }
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+.catalog-shell { max-width: 1440px; margin: 0 auto; padding: 24px clamp(12px, 3vw, 32px) 48px; }
+.catalog-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.catalog-header img { width: 36px; height: 36px; border-radius: 8px; }
+.catalog-header h1 { margin: 0; font-size: 22px; }
+.catalog-header p { margin: 2px 0 0; color: var(--mas-muted); font-size: 13px; }
