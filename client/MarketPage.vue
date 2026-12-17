@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, inject, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Box, Download, Delete, Refresh, RefreshLeft, Search, Setting, Upload, List, Plus } from '@element-plus/icons-vue'
 import { ElDialog, ElIcon, ElProgress, ElResult } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
@@ -223,7 +223,19 @@ watch(search, (value, _, onCleanup) => {
 })
 watch(applied, loadItems, { immediate: true })
 watch(() => props.refresh, loadState, { immediate: true })
+// The category rail sticks right below the toolbar, whose height changes as it wraps.
+const page = ref<HTMLElement>()
+const header = ref<HTMLElement>()
+let headerSize: ResizeObserver | undefined
+onMounted(() => {
+  if (!header.value || typeof ResizeObserver === 'undefined') return
+  headerSize = new ResizeObserver(([entry]) => {
+    page.value?.style.setProperty('--market-header-height', `${Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height)}px`)
+  })
+  headerSize.observe(header.value)
+})
 onScopeDispose(() => {
+  headerSize?.disconnect()
   searchRequest?.abort()
   clearTimeout(poll)
   versionRequest?.abort()
@@ -374,32 +386,34 @@ function closeDialog() {
 </script>
 
 <template>
-  <div class="market-page">
+  <div ref="page" class="market-page">
     <RestartPrompt v-model="restartPrompt" />
-    <div class="market-toolbar" role="search" aria-label="搜索插件">
-      <el-input v-model="search" :prefix-icon="Search" clearable aria-label="搜索插件" placeholder="搜索插件名称、简介或关键词" @keyup.enter="applied = search.trim()" />
-      <el-button :icon="Refresh" :loading="searching" @click="loadItems(); loadState()">刷新</el-button>
-      <el-button v-if="catalogOnly" type="primary" @click="copySource">复制源地址</el-button>
-      <template v-else>
-        <el-button @click="emit('navigate', '/market/dependencies')">依赖管理</el-button>
-        <el-button v-if="hasPending" @click="restartPrompt = true">重启应用待生效版本</el-button>
-        <el-button :icon="Plus" @click="openManual">按包名安装</el-button>
-        <el-button :icon="List" @click="showHistory = !showHistory">
-          操作记录<span v-if="running.length" class="market-running-count">{{ running.length }}</span>
-        </el-button>
-      </template>
-    </div>
+    <div ref="header" class="market-header">
+      <div class="market-toolbar" role="search" aria-label="搜索插件">
+        <el-input v-model="search" :prefix-icon="Search" clearable aria-label="搜索插件" placeholder="搜索插件名称、简介或关键词" @keyup.enter="applied = search.trim()" />
+        <el-button :icon="Refresh" :loading="searching" @click="loadItems(); loadState()">刷新</el-button>
+        <el-button v-if="catalogOnly" type="primary" @click="copySource">复制源地址</el-button>
+        <template v-else>
+          <el-button @click="emit('navigate', '/market/dependencies')">依赖管理</el-button>
+          <el-button v-if="hasPending" @click="restartPrompt = true">重启应用待生效版本</el-button>
+          <el-button :icon="Plus" @click="openManual">按包名安装</el-button>
+          <el-button :icon="List" @click="showHistory = !showHistory">
+            操作记录<span v-if="running.length" class="market-running-count">{{ running.length }}</span>
+          </el-button>
+        </template>
+      </div>
 
-    <div v-if="state && catalogOnly" class="market-sources" aria-label="插件源">
-      <span title="在 MASC 插件市场的搜索地址中填写此地址">源地址 <b>{{ searchEndpoint || state.settings.searchEndpoint }}</b></span>
-      <span v-if="state.settings.catalogUpdated">内容更新 {{ formatDate(state.settings.catalogUpdated) }}</span>
-      <span v-if="copied" role="status">{{ copied }}</span>
-    </div>
-    <div v-else-if="state" class="market-sources" aria-label="插件源">
-      <span title="插件的下载源">下载源 <b>{{ host(state.settings.registry) || '不可用' }}</b> · {{ state.settings.registrySource }}</span>
-      <span title="用于搜索插件市场的网址">搜索 <b>{{ host(searchEndpoint || state.settings.searchEndpoint) || '不可用' }}</b></span>
-      <span v-if="state.settings.proxy">搜索代理已启用</span>
-      <a href="/plugins?plugin=market" @click.prevent="emit('navigate', '/plugins?plugin=market')"><ElIcon><Setting /></ElIcon>市场设置</a>
+      <div v-if="state && catalogOnly" class="market-sources" aria-label="插件源">
+        <span title="在 MASC 插件市场的搜索地址中填写此地址">源地址 <b>{{ searchEndpoint || state.settings.searchEndpoint }}</b></span>
+        <span v-if="state.settings.catalogUpdated">内容更新 {{ formatDate(state.settings.catalogUpdated) }}</span>
+        <span v-if="copied" role="status">{{ copied }}</span>
+      </div>
+      <div v-else-if="state" class="market-sources" aria-label="插件源">
+        <span title="插件的下载源">下载源 <b>{{ host(state.settings.registry) || '不可用' }}</b> · {{ state.settings.registrySource }}</span>
+        <span title="用于搜索插件市场的网址">搜索 <b>{{ host(searchEndpoint || state.settings.searchEndpoint) || '不可用' }}</b></span>
+        <span v-if="state.settings.proxy">搜索代理已启用</span>
+        <a href="/plugins?plugin=market" @click.prevent="emit('navigate', '/plugins?plugin=market')"><ElIcon><Setting /></ElIcon>市场设置</a>
+      </div>
     </div>
 
     <el-alert v-if="stateError" :title="stateError" type="error" :closable="false" show-icon />
@@ -576,13 +590,15 @@ function closeDialog() {
 </template>
 
 <style scoped>
-.market-page { display: grid; gap: 14px; min-width: 0; }
-.market-versions { display: grid; gap: 6px; max-height: 50vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
-.market-versions li { display: flex; align-items: center; gap: 8px; }
-.market-toolbar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 13px;
+.market-page { --market-header-height: 0px; display: grid; gap: 14px; min-width: 0; }
+/* Search and sources stay below the console top bar while the cards scroll. */
+.market-header {
+  position: sticky; top: var(--mas-topbar-height, 0px); z-index: 3; display: grid; gap: 10px; padding: 13px;
   border: 1px solid var(--mas-border); border-radius: 12px; background: var(--mas-surface);
 }
+.market-versions { display: grid; gap: 6px; max-height: 50vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.market-versions li { display: flex; align-items: center; gap: 8px; }
+.market-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .market-toolbar .el-input { flex: 1 1 260px; min-width: 0; max-width: 520px; }
 .market-toolbar .el-button + .el-button { margin-left: 0; }
 .market-running-count {
@@ -607,7 +623,9 @@ function closeDialog() {
 
 .market-layout { display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 16px; align-items: start; }
 .market-categories {
-  position: sticky; top: env(safe-area-inset-top, 0px); display: grid; gap: 2px; padding: 8px;
+  --market-rail-top: calc(var(--mas-topbar-height, 0px) + var(--market-header-height) + 14px);
+  position: sticky; top: var(--market-rail-top); display: grid; gap: 2px; padding: 8px;
+  max-height: calc(100dvh - var(--market-rail-top) - 14px); overflow-y: auto;
   border: 1px solid var(--mas-border); border-radius: 12px; background: var(--mas-surface);
 }
 .market-categories h3 { margin: 10px 10px 4px; color: var(--mas-muted); font-size: 12px; font-weight: 600; }
@@ -670,6 +688,7 @@ function closeDialog() {
 .market-progress :deep(.el-result) { padding: 8px 0; }
 
 @media (max-width: 760px) {
+  .market-header { position: static; }
   .market-layout { grid-template-columns: 1fr; }
   .market-categories { position: static; display: flex; overflow-x: auto; }
   .market-categories h3 { display: none; }
