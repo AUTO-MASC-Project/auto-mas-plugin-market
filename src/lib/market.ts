@@ -444,7 +444,10 @@ type PendingApply = 'idle-switch' | 'auto-restart' | 'restart'
 type PluginSummary = { id: string; name: string; label?: string; sourceManaged?: boolean; packageName: string; version?: string; pendingVersion?: string;
   pendingApply?: PendingApply;
   description: string; enabled: boolean; canUninstall?: boolean; marketInstalled?: boolean; required: boolean; status: string }
-type PluginManager = { restartForUpdates?(): unknown; holdUpdates?(): () => void; install: Register; uninstall(id: string): Promise<void>; list(): PluginSummary[]; builtinId(name: string): string | undefined;
+import { describeRequirement, type MarketRequirement } from './requirements.ts'
+export { describeRequirement, type MarketRequirement }
+type PluginManager = { compatibility?(manifest: unknown): MarketRequirement[]; runtime?(): { version: string; onlineUpdates: boolean }
+  restartForUpdates?(): unknown; holdUpdates?(): () => void; install: Register; uninstall(id: string): Promise<void>; list(): PluginSummary[]; builtinId(name: string): string | undefined;
   useVersion(id: string, version: string, archive?: string, packageName?: string): Promise<unknown>; resetVersion(id: string): unknown;
   resetMarketVersion(name: string): unknown; retainOptionalBundle(): Promise<unknown> }
 type OperationKind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
@@ -466,6 +469,8 @@ export type MarketUpgradeResult = {
   /** Versions the host applies by restarting once idle. */
   autoRestart?: boolean
   failures: { name: string; reason: string }[]
+  /** Versions not attempted because the host must be updated first. */
+  blocked?: { name: string; version: string; requirements: MarketRequirement[] }[]
 }
 export interface MarketUpgrades {
   upgradeAll(): Promise<MarketUpgradeResult>
@@ -649,6 +654,8 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         return fetchPluginTarball(name, version, fetch, { registry: source, timeout: config.registry.timeout, progress, signal: lifecycle.signal })
       }
       async function install(name: string, version: string, step: (text: string) => void, progress: Progress) {
+        const requirements = await requirementsOf(name, version)
+        if (requirements.length) throw new Error(`需要先更新 Runtime：${requirements.map(describeRequirement).join('；')}`)
         const body = await archive(name, version, step, progress)
         const builtin = manager.builtinId(name)
         step(builtin ? '暂存官方插件版本' : '验证归档并登记插件')
@@ -690,8 +697,24 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         return check.result
       }
 
+      // Version manifests never change, so their requirements are cached for the process lifetime.
+      const requirementChecks = new Map<string, Promise<MarketRequirement[]>>()
+      function requirementsOf(name: string, version: string): Promise<MarketRequirement[]> {
+        if (!manager.compatibility) return Promise.resolve([])
+        const key = `${name}@${version}`
+        let check = requirementChecks.get(key)
+        if (!check) {
+          check = (async () => manager.compatibility!(await npmVersionManifest((await registry()).registry, name, version, fetch,
+            { timeout: config.registry.timeout, signal: lifecycle.signal })))()
+          check.catch(() => requirementChecks.delete(key))
+          requirementChecks.set(key, check)
+        }
+        // An unreadable manifest does not block; the install reports the real problem.
+        return check.catch(() => [])
+      }
+
       async function upgradeInstalled(choices?: Map<string, string>): Promise<MarketUpgradeResult> {
-        const result: MarketUpgradeResult = { updated: 0, skipped: 0, restartRequired: false, failures: [] }
+        const result: MarketUpgradeResult = { updated: 0, skipped: 0, restartRequired: false, failures: [], blocked: [] }
         const candidates = new Map(manager.list()
           .filter(plugin => (!choices || choices.has(plugin.id)) && marketManaged(plugin) && exactVersion(plugin.version))
           .map(plugin => [plugin.packageName, plugin] as const))
@@ -711,6 +734,11 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
               if (!version || current.some(active => compareVersions(version, active) <= 0)) {
                 result.skipped++
                 return { message: '没有较新的稳定版本' }
+              }
+              const requirements = await requirementsOf(name, version)
+              if (requirements.length) {
+                result.blocked!.push({ name, version, requirements })
+                return { message: '需要先更新 Runtime' }
               }
               step(`${activePlugin.pendingVersion ?? activePlugin.version} → ${version}`)
               const installed = await install(name, version, step, progress)
@@ -760,14 +788,21 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
               checks.set(name, await checkVersion(name, refresh, index?.get(name)?.history))
             }))
           }
-          return { plugins: installed.map(plugin => {
+          const rows = installed.map(plugin => {
             const managed = marketManaged(plugin)
             const { latest, updateError } = managed ? checks.get(plugin.packageName) ?? {} : {}
             const current = [plugin.version, plugin.pendingVersion].filter(exactVersion)
             const update = latest && current.length && current.every(active => compareVersions(latest, active) > 0) ? latest : undefined
             return { id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
-              status: plugin.status, pending: plugin.pendingVersion, pendingApply: pendingMode(plugin), source: !!plugin.sourceManaged, managed, latest, update, updateError }
-          }) }
+              status: plugin.status, pending: plugin.pendingVersion, pendingApply: pendingMode(plugin), source: !!plugin.sourceManaged, managed, latest, update, updateError,
+              requirements: [] as MarketRequirement[] }
+          })
+          const updates = rows.filter(row => row.managed && row.update)
+          for (let offset = 0; offset < updates.length; offset += manifestConcurrency) {
+            lifecycle.signal.throwIfAborted()
+            await Promise.all(updates.slice(offset, offset + manifestConcurrency).map(async row => { row.requirements = await requirementsOf(row.name, row.update!) }))
+          }
+          return { plugins: rows, runtime: manager.runtime?.() }
         },
       }, {
         'market.update-selected': async input => {
