@@ -21,7 +21,7 @@ export const marketCategories = new Map([
 ])
 
 export type SearchCandidate = { name: string; version: string; description: string; publisher: string; updated: string;
-  keywords?: string[]; links?: Record<string, string>; downloads?: number; manifest?: JsonRecord }
+  author?: string; maintainers?: string[]; keywords?: string[]; links?: Record<string, string>; downloads?: number; manifest?: JsonRecord }
 export type MarketItem = Omit<SearchCandidate, 'manifest'> & ReturnType<typeof describeMarketPackage> & { recommended?: string | null }
 export type MarketVersions = { name: string; latest?: string; recommended?: string | null; tags: Record<string, string>; versions: { version: string; deprecated?: boolean }[] }
 export type CatalogEntry = { item: MarketItem; text: string[]; history?: MarketVersions; legacyRow?: JsonRecord }
@@ -75,15 +75,30 @@ export function httpsLinks(value: unknown) {
       ? [[key, link]] : []))
 }
 
+function personName(person: unknown) {
+  const value = typeof person === 'string' ? person : object(person).name ?? object(person).username
+  if (typeof value !== 'string') return ''
+  const name = value.trim().slice(0, 350).split(/[<(]/, 1)[0].trim()
+  return name.includes('@') && !name.startsWith('@') ? '' : name.slice(0, 100)
+}
+
+export function packagePeople(pkg: JsonRecord) {
+  const author = personName(pkg.author)
+  const maintainers = Array.isArray(pkg.maintainers)
+    ? [...new Set(pkg.maintainers.map(personName).filter(Boolean))].slice(0, 50) : []
+  return { ...(author && { author }), ...(maintainers.length && { maintainers }) }
+}
+
 export function candidateOf(item: unknown): SearchCandidate[] {
   const entry = object(item)
   const pkg = Object.keys(object(entry.package)).length ? object(entry.package) : entry
   if (!discoverableName(pkg.name) || !exactVersion(pkg.version)) return []
-  const publisher = object(pkg.publisher).username
+  const publisher = object(pkg._npmUser).name ?? object(pkg.publisher).username
   const downloads = object(entry.downloads).monthly
   const manifest = Object.keys(object(pkg.mas)).length ? pkg : Object.keys(object(entry.manifest)).length ? object(entry.manifest) : undefined
   return [{
     name: pkg.name, version: pkg.version,
+    ...packagePeople(pkg), ...packagePeople(object(manifest)),
     description: typeof pkg.description === 'string' ? pkg.description.slice(0, descriptionLimit) : '',
     publisher: typeof publisher === 'string' ? publisher : '',
     updated: typeof pkg.date === 'string' ? pkg.date.slice(0, 10) : '',
@@ -160,7 +175,7 @@ export function parseCatalogData(data: unknown, official: boolean) {
     const history = catalogVersions(candidate.name, row, versioned ? candidate.version : undefined)
     if (object(manifest.mas).hidden === true) continue
     const item = { ...summary, ...describeMarketPackage(manifest, candidate.description), ...(history && { recommended: history.recommended }) }
-    const text = [item.name, pkg.description, manifest.description, ...Object.values(object(object(manifest.mas).description)),
+    const text = [item.name, item.author, ...(item.maintainers ?? []), pkg.description, manifest.description, ...Object.values(object(object(manifest.mas).description)),
       ...(Array.isArray(pkg.keywords) ? pkg.keywords : [])].filter((value): value is string => typeof value === 'string')
       .map(value => value.toLowerCase())
     entries.set(item.name, { item, text, history, ...(!versioned && { legacyRow: row }) })

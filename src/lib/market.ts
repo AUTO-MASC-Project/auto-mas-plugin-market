@@ -9,7 +9,7 @@ import { Readable } from 'node:stream'
 import type { Context } from 'cordis'
 import { pluginPackagePrefix } from '@auto-mas/plugin-sdk/server/builtin-sources'
 import { catalogByteLimit, createCatalogCache, marketCatalogSources } from './market-catalog.ts'
-import { candidateOf, compareVersions, describeMarketPackage, discoverableName, exactVersion, httpsLinks, marketCategories, object,
+import { candidateOf, compareVersions, describeMarketPackage, discoverableName, exactVersion, httpsLinks, marketCategories, object, packagePeople,
   parseCatalogData, searchCatalog, stableVersion, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type SearchCandidate } from './catalog.ts'
 export { compareVersions, describeMarketPackage, exactVersion, marketCategories, marketStatuses, type MarketItem } from './catalog.ts'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
@@ -249,7 +249,13 @@ async function readMarketItem(candidate: SearchCandidate, registry: string, requ
   const { manifest: listed, ...rest } = candidate
   const manifest = listed ?? await npmVersionManifest(registry, candidate.name, candidate.version, request, options)
   if (object(manifest.mas).hidden === true) return undefined
-  return { ...rest, ...describeMarketPackage(manifest, candidate.description) }
+  const publisher = object(manifest._npmUser).name
+  const repository = object(manifest.repository).url ?? manifest.repository
+  const source = typeof repository === 'string' ? repository.replace(/^git\+https:/i, 'https:') : ''
+  return { ...rest, ...packagePeople(manifest),
+    ...(typeof publisher === 'string' && { publisher }),
+    links: { ...rest.links, ...httpsLinks({ repository: source }) },
+    ...describeMarketPackage(manifest, candidate.description) }
 }
 
 function parseCatalog(bytes: Buffer, official: boolean) {
@@ -277,7 +283,7 @@ async function fetchCatalog(url: URL, request: typeof fetch, options: RequestOpt
       if (!candidate) return
       // A standalone search only needs manifests for matching rows. The Runtime caches the entire catalog.
       if (needle) {
-        const fields = [candidate.name, candidate.description, candidate.manifest?.description, ...(candidate.keywords ?? []),
+        const fields = [candidate.name, candidate.author, ...(candidate.maintainers ?? []), candidate.description, candidate.manifest?.description, ...(candidate.keywords ?? []),
           ...Object.values(object(object(candidate.manifest?.mas).description))]
         if (!fields.some(field => typeof field === 'string' && field.toLowerCase().includes(needle))) return
       }
@@ -286,7 +292,7 @@ async function fetchCatalog(url: URL, request: typeof fetch, options: RequestOpt
       try {
         options.signal?.throwIfAborted()
         const metadata = await npmVersionManifest(await registry(), candidate.name, candidate.version, request, { signal: options.signal, timeout: registryTimeout })
-        return { ...row, manifest: { name: candidate.name, version: candidate.version, description: metadata.description, mas: metadata.mas } }
+        return { ...row, manifest: { name: candidate.name, version: candidate.version, description: metadata.description, mas: metadata.mas, ...packagePeople(metadata) } }
       } catch {
         // Keep the last verified version of this listed package. An unverified version may be hidden.
         previous ??= lastCatalog?.()

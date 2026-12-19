@@ -15,6 +15,7 @@ type PendingApply = 'idle-switch' | 'auto-restart' | 'restart'
 type Kind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
 type Item = {
   name: string; version: string; recommended?: string | null; description: string; publisher: string; updated: string; keywords?: string[]
+  author?: string; maintainers?: string[]
   links?: Record<string, string>; downloads?: number; category?: string; categoryId?: string; status?: string; statusId?: string
 }
 type Installed = {
@@ -127,7 +128,7 @@ const cards = computed<Card[]>(() => {
   for (const plugin of current?.installed ?? []) {
     if (!byName.has(plugin.name)) {
       byName.set(plugin.name, decorate({ name: plugin.name, version: plugin.version ?? '', description: plugin.description,
-        publisher: plugin.builtin ? 'AUTO-MAS' : '', updated: '' }))
+        publisher: '', updated: '' }))
     }
   }
   for (const download of current?.downloads ?? []) {
@@ -479,11 +480,21 @@ function closeDialog() {
             <p class="market-description">{{ card.description || '作者没有提供简介。' }}</p>
 
             <dl class="market-meta">
-              <div v-if="card.publisher"><dt>发布者</dt><dd>{{ card.publisher }}</dd></div>
+              <div v-if="card.author"><dt>开发者</dt><dd>{{ card.author }}</dd></div>
+              <div v-else-if="card.maintainers?.length"><dt>维护者</dt><dd>{{ card.maintainers.join('、') }}</dd></div>
               <div v-if="card.updated"><dt>更新</dt><dd>{{ card.updated }}</dd></div>
               <div v-if="card.downloads !== undefined"><dt>月下载</dt><dd>{{ formatCount(card.downloads) }}</dd></div>
               <div v-if="card.installed"><dt>状态</dt><dd>{{ card.installed.status }}</dd></div>
             </dl>
+
+            <details v-if="card.publisher || card.links?.repository || (card.author && card.maintainers?.length)" class="market-details">
+              <summary>插件详情</summary>
+              <dl class="market-meta">
+                <div v-if="card.maintainers?.length"><dt>维护者</dt><dd>{{ card.maintainers.join('、') }}</dd></div>
+                <div v-if="card.publisher"><dt>{{ /^github actions$/i.test(card.publisher) ? '发布方式' : '发布账号' }}</dt><dd>{{ card.publisher }}</dd></div>
+                <div v-if="card.links?.repository"><a class="market-link" :href="card.links.repository" target="_blank" rel="noopener noreferrer">源码仓库 ↗</a></div>
+              </dl>
+            </details>
 
             <div v-if="card.operation" class="market-card-progress" role="status">
               <span>{{ labels[card.operation.kind] }}中 · {{ card.operation.steps.at(-1)?.text }}</span>
@@ -666,7 +677,10 @@ function closeDialog() {
 .market-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 12px; }
 .market-meta div { display: flex; gap: 4px; }
 .market-meta dt { color: var(--mas-muted); }
-.market-meta dd { margin: 0; }
+.market-meta dt { flex-shrink: 0; }
+.market-meta dd { margin: 0; overflow-wrap: anywhere; }
+.market-details summary { cursor: pointer; color: var(--mas-primary); font-size: 12px; }
+.market-details dl { display: grid; margin-top: 6px; }
 .market-card-progress { display: grid; gap: 5px; color: var(--mas-muted); font-size: 12px; }
 .market-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid var(--mas-border); }
 .market-actions .el-button + .el-button { margin-left: 0; }
