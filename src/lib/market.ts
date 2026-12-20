@@ -395,7 +395,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         id: 'market-dependencies', path: '/market/dependencies', parent: '/market', title: '环境与依赖', icon: 'market',
         view: 'builtin:market-dependencies', links: [{ label: '插件市场', href: '/market' }], components: [],
       }, {
-        'market.dependencies': input => market.dependencies(input.refresh === true),
+        'market.dependencies': input => market.dependencies(input.refresh === true, input.localOnly === true),
       }, {
         'market.preview': (input, actor) => {
           if (actor?.role !== 'admin') throw new Error('仅管理员可预检运行环境')

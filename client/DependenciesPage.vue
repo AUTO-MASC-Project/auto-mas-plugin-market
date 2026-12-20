@@ -12,6 +12,7 @@ const rows = shallowRef<Dependency[]>([])
 const env = shallowRef<Environment>()
 const plan = ref<InstanceType<typeof EnvironmentPlan>>()
 const loading = ref(false)
+const checking = ref(false)
 const saving = ref(false)
 const error = ref('')
 const selected = ref<string[]>([])
@@ -24,6 +25,7 @@ const target = (row: Dependency) => Object.hasOwn(edits.value, row.name) ? edits
 const eligible = computed(() => rows.value.filter(row => editable(row) && target(row) !== undefined))
 const choices = computed(() => eligible.value.filter(row => selected.value.includes(row.name)))
 const updates = computed(() => rows.value.filter(row => editable(row) && row.update))
+const unresolved = computed(() => rows.value.filter(row => row.updateError).length)
 const picker = ref(false)
 const editing = shallowRef<Dependency>()
 const version = ref('')
@@ -33,17 +35,36 @@ const pickerError = ref('')
 let request: AbortController | undefined
 let versionRequest: AbortController | undefined
 
-async function refresh(force = false) {
-  request?.abort()
-  const active = request = new AbortController()
-  loading.value = true
-  error.value = ''
+type Inventory = { plugins: Dependency[]; environment: Environment }
+
+async function checkUpdates(active: AbortController, force: boolean) {
+  checking.value = true
   try {
-    const response = await query('market.dependencies', { refresh: force }, active.signal) as { plugins: Dependency[]; environment: Environment }
+    const response = await query('market.dependencies', { refresh: force }, active.signal) as Inventory
     if (active.signal.aborted) return
     env.value = response.environment
     rows.value = response.plugins
     selected.value = choices.value.map(row => row.name)
+  } catch (cause) {
+    if (!active.signal.aborted) error.value = errorMessage(cause)
+  } finally {
+    if (request === active) checking.value = false
+  }
+}
+
+async function refresh(force = false) {
+  request?.abort()
+  const active = request = new AbortController()
+  loading.value = true
+  checking.value = false
+  error.value = ''
+  try {
+    // Listing installed packages, pinning and rollback must not wait for the registry.
+    const { environment, plugins } = await query('market.dependencies', { localOnly: true }, active.signal) as Inventory
+    if (active.signal.aborted) return
+    env.value = environment
+    rows.value = plugins
+    if (environment.managed && !environment.pending) void checkUpdates(active, force)
   } catch (cause) {
     if (!active.signal.aborted) error.value = errorMessage(cause)
   } finally {
@@ -87,7 +108,9 @@ function undo(row: Dependency) {
 
 function preview(items: Dependency[], latest = false) {
   if (busy.value || !items.length) return
-  const changes = Object.fromEntries(items.map(row => [row.name, latest ? row.update! : target(row)!]))
+  const changes = Object.fromEntries(items.map(row => [
+    row.name, latest || !Object.hasOwn(edits.value, row.name) ? 'latest' : edits.value[row.name],
+  ]))
   void plan.value?.preview(changes)
 }
 
@@ -133,10 +156,12 @@ function applied() {
     <el-alert v-if="env?.failed" type="warning" title="上一次候选环境启动失败，当前仍在原环境中运行。请检查启动日志。" :closable="false" show-icon />
     <el-alert v-if="env?.pending" type="warning" title="已有运行环境等待切换，请重启后再更改依赖。" :closable="false" show-icon />
     <el-alert v-if="error" type="error" :title="error" :closable="false" show-icon />
+    <el-alert v-if="unresolved" type="warning" :title="`有 ${unresolved} 个软件包无法确认推荐版本，批量预检只包含已查到的更新。`"
+      :closable="false" show-icon />
     <div class="toolbar">
       <el-button type="primary" :disabled="busy || !choices.length" @click="preview(choices)">预检所选变更（{{ choices.length }}）</el-button>
       <el-button :disabled="busy || !updates.length" @click="preview(updates, true)">预检全部推荐更新（{{ updates.length }}）</el-button>
-      <el-button :loading="loading" :disabled="saving" @click="refresh(true)">刷新版本</el-button>
+      <el-button :loading="loading || checking" :disabled="saving" @click="refresh(true)">{{ checking ? '正在检查更新…' : '刷新版本' }}</el-button>
       <el-button v-if="Object.keys(edits).length || selected.length" text :disabled="busy" @click="edits = {}; selected = []">清空选择</el-button>
     </div>
     <p v-if="loading && !rows.length" role="status">正在检查运行环境…</p>

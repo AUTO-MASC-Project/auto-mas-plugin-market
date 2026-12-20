@@ -25,7 +25,7 @@ type Plugin = {
 
 export interface PluginManager {
   environment(): Environment
-  previewEnvironment(changes: Changes, registry: string): Promise<Plan>
+  previewEnvironment(changes: Changes, registry: string, options?: { dryRun?: boolean }): Promise<Plan>
   applyEnvironment(id: string): Promise<{ message: string }>
   pinEnvironment(name: string, pinned: boolean): Promise<void>
   rollbackEnvironment(): Promise<{ message: string }>
@@ -78,7 +78,7 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     return env
   }
 
-  async function preview(input: unknown) {
+  async function preview(input: unknown, options?: { dryRun?: boolean }) {
     const env = writable()
     const current = new Map(installed(env).map(row => [row.name, row]))
     const entries = Object.entries(object(input))
@@ -98,7 +98,7 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     }
     const source = await registry()
     signal.throwIfAborted()
-    return manager.previewEnvironment(changes, source.registry)
+    return manager.previewEnvironment(changes, source.registry, options)
   }
 
   type Check = Pick<Dependency, 'latest' | 'updateError'>
@@ -118,10 +118,11 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     return entry.value
   }
 
-  async function dependencies(refresh: boolean) {
+  async function dependencies(refresh: boolean, localOnly = false) {
     const environment = manager.environment()
     const plugins: Dependency[] = installed(environment)
-    const targets = plugins.filter(row => row.managed)
+    if (localOnly || !environment.managed || environment.pending) return { environment, plugins }
+    const targets = plugins.filter(row => row.managed && !row.pinned)
     for (let offset = 0; offset < targets.length; offset += 6) {
       signal.throwIfAborted()
       await Promise.all(targets.slice(offset, offset + 6).map(async row => {
@@ -129,6 +130,7 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
         if (row.latest && exactVersion(row.version) && compareVersions(row.latest, row.version) > 0) row.update = row.latest
       }))
     }
+    signal.throwIfAborted()
     return { environment, plugins }
   }
 
@@ -139,7 +141,7 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     const updates = plugins.filter(row => row.managed && !row.pinned && row.update)
     const failures = plugins.filter(row => row.updateError).map(row => `${row.name} · ${row.updateError}`)
     if (!updates.length) return { changes: [], warnings: failures, errors: [] }
-    const plan = await preview(Object.fromEntries(updates.map(row => [row.name, row.update])))
+    const plan = await preview(Object.fromEntries(updates.map(row => [row.name, 'latest'])), { dryRun: true })
     return { changes: plan.changes, warnings: [...plan.warnings, ...failures], errors: plan.errors }
   }
 
