@@ -15,7 +15,7 @@ export async function mountCatalog(element: HTMLElement, options: { catalogUrl: 
   const entries = parseCatalogData(data, true)
   const generatedAt = object(data).generatedAt
   const state = {
-    installed: [], downloads: [], operations: [],
+    installed: [],
     settings: { registry: '', registrySource: '', searchEndpoint: source.href, proxy: false, registryTimeout: 0, searchTimeout: 0,
       catalogOnly: true, catalogUpdated: typeof generatedAt === 'string' ? generatedAt : undefined },
     categories: [...marketCategories].map(([id, label]) => ({ id, label })),
