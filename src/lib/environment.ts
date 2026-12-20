@@ -1,4 +1,4 @@
-import { compareVersions, discoverableName, validName, exactVersion, object, type MarketVersions, stableVersion } from './catalog.ts'
+import { compareVersions, discoverableName, validName, exactVersion, object, type MarketVersions } from './catalog.ts'
 
 export const runtimeName = '@auto-mas/runtime'
 export type Environment = {
@@ -108,7 +108,9 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     if (prior && (prior.until === Infinity || !refresh && prior.until > Date.now())) return prior.value
     const entry = {
       until: Infinity,
-      value: versions(name).then<Check, Check>(published => ({ latest: stableVersion(published) }),
+      value: versions(name).then<Check, Check>(published => published.recommended
+        ? { latest: published.recommended }
+        : { updateError: 'npm 源没有可推荐的正式版 latest，请手动选择版本' },
         error => ({ updateError: error instanceof Error ? error.message : String(error) }))
         .finally(() => { entry.until = Date.now() + 60_000 }),
     }

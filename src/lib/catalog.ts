@@ -1,5 +1,11 @@
 // Catalog parsing shared by the Runtime market and the standalone catalog page. Keep it free of Node APIs.
 
+import compareVersions from 'semver/functions/compare.js'
+import prerelease from 'semver/functions/prerelease.js'
+import validVersion from 'semver/functions/valid.js'
+
+export { compareVersions }
+
 export type JsonRecord = Record<string, unknown>
 
 /** npm only lets members of an organization publish under its scope, so the name alone proves the publisher. */
@@ -9,8 +15,6 @@ export const officialPackage = (name: string) => officialScopes.some(scope => na
 const pluginPackagePrefix = 'auto-mas-plugin-'
 const descriptionLimit = 350
 const packageName = /^(?:@[a-z0-9][a-z0-9_.-]*\/)?[a-z0-9][a-z0-9_.-]*$/
-const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
-
 export const marketStatuses = new Map([
   ['stable', '正式版'], ['beta', '测试版'], ['testing-welcome', '欢迎测试'],
   ['developing', '开发中'], ['discouraged', '不推荐'],
@@ -35,32 +39,7 @@ export function validName(value: unknown): value is string {
 }
 
 export function exactVersion(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 128) return false
-  const match = versionPattern.exec(value)
-  return Boolean(match && !match[1]?.split('.').some(part => /^0\d+$/.test(part)))
-}
-
-/** Orders two exact SemVer versions; prerelease identifiers follow the SemVer precedence rules. */
-export function compareVersions(left: string, right: string) {
-  const parse = (value: string) => {
-    const [core, pre] = value.split('+')[0].split(/-(.*)/su)
-    return { core: core.split('.').map(Number), pre: pre ? pre.split('.') : [] }
-  }
-  const a = parse(left)
-  const b = parse(right)
-  for (let index = 0; index < 3; index++) if (a.core[index] !== b.core[index]) return a.core[index] > b.core[index] ? 1 : -1
-  if (!a.pre.length || !b.pre.length) return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1
-  for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index++) {
-    const x = a.pre[index]
-    const y = b.pre[index]
-    if (x === undefined || y === undefined) return x === undefined ? -1 : 1
-    if (x === y) continue
-    const numeric = [/^\d+$/.test(x), /^\d+$/.test(y)]
-    if (numeric[0] && numeric[1]) return Number(x) > Number(y) ? 1 : -1
-    if (numeric[0] !== numeric[1]) return numeric[0] ? -1 : 1
-    return x > y ? 1 : -1
-  }
-  return 0
+  return typeof value === 'string' && validVersion(value) === value
 }
 
 export function discoverableName(value: unknown): value is string {
@@ -111,9 +90,11 @@ export function describeMarketPackage(manifest: JsonRecord, fallback?: string) {
     ...(status !== undefined && { status: marketStatuses.get(status) ?? '其他', statusId: marketStatuses.has(status) ? status : 'other' }) }
 }
 
-export function stableVersion(published: MarketVersions) {
-  const stable = published.versions.filter(item => !item.deprecated && !item.version.split('+')[0].includes('-'))
-  return stable.find(item => item.version === published.latest)?.version ?? stable[0]?.version
+// Only the publisher's latest tag is a default. Other versions remain available by explicit choice.
+export function publishedVersions(name: string, tags: Record<string, string>, versions: MarketVersions['versions']): MarketVersions {
+  const release = versions.find(item => item.version === tags.latest)
+  const recommended = release && !release.deprecated && !prerelease(release.version) ? release.version : null
+  return { name, latest: release?.version, recommended, tags, versions }
 }
 
 function catalogVersions(name: string, row: JsonRecord, current?: string): MarketVersions | undefined {
@@ -129,10 +110,7 @@ function catalogVersions(name: string, row: JsonRecord, current?: string): Marke
   if (current && (!published.has(current) || published.size !== versions.length || Object.keys(tags).length !== entries.length)) {
     throw new Error('插件目录的版本与标签不一致')
   }
-  const available = versions.filter(item => !item.deprecated)
-  const recommended = available.find(item => item.version === tags.latest)?.version
-    ?? available.find(item => !item.version.includes('-'))?.version ?? available[0]?.version
-  return { name, latest: tags.latest ?? recommended, recommended: recommended ?? null, tags, versions }
+  return publishedVersions(name, tags, versions)
 }
 
 export function parseCatalogData(data: unknown, official: boolean) {

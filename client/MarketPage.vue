@@ -6,7 +6,7 @@ import 'element-plus/es/components/dialog/style/css'
 import EnvironmentPlan from './EnvironmentPlan.vue'
 import type { Installed } from '../src/lib/environment.ts'
 import { errorMessage, type Page } from '@auto-mas/plugin-sdk/web/api'
-import { officialPackage } from '../src/lib/catalog.ts'
+import { compareVersions, exactVersion, officialPackage } from '../src/lib/catalog.ts'
 import { marketApi, runtimeApi } from './api.ts'
 
 type Kind = 'install' | 'update' | 'uninstall'
@@ -53,26 +53,6 @@ const stateError = ref('')
 let searchRequest: AbortController | undefined
 let versionRequest: AbortController | undefined
 
-function compare(left: string, right: string) {
-  const parse = (value: string) => {
-    const [core, pre] = value.split('+')[0].split(/-(.*)/su)
-    return { core: core.split('.').map(Number), pre: pre ? pre.split('.') : [] }
-  }
-  const a = parse(left)
-  const b = parse(right)
-  for (let index = 0; index < 3; index++) if (a.core[index] !== b.core[index]) return a.core[index] > b.core[index] ? 1 : -1
-  if (!a.pre.length || !b.pre.length) return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1
-  for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index++) {
-    const x = a.pre[index]
-    const y = b.pre[index]
-    if (x === undefined || y === undefined) return x === undefined ? -1 : 1
-    if (x === y) continue
-    if (/^\d+$/.test(x) && /^\d+$/.test(y)) return Number(x) > Number(y) ? 1 : -1
-    return x > y ? 1 : -1
-  }
-  return 0
-}
-
 const shortName = (name: string) => {
   const base = name.slice(name.lastIndexOf('/') + 1)
   return base.startsWith(prefix) ? base.slice(prefix.length) : base
@@ -97,7 +77,7 @@ const cards = computed<Card[]>(() => {
     const target = item.recommended === undefined ? item.version : item.recommended
     return {
       ...item, installed,
-      updatable: !!installed?.managed && !installed.pinned && !!active && !!target && /^\d/.test(target) && compare(target, active) > 0,
+      updatable: !!installed?.managed && !installed.pinned && exactVersion(active) && exactVersion(target) && compareVersions(target, active) > 0,
     }
   }
   for (const item of items.value) byName.set(item.name, decorate(item))
@@ -231,8 +211,10 @@ async function loadVersions(name: string) {
     const result = await query('market.versions', { name, manual: manual.value }, request.signal) as Versions
     if (request.signal.aborted) return
     versions.value = result
-    const suggested = result.recommended === undefined ? result.latest : result.recommended
-    if (!versionChoice.value) versionChoice.value = (pending.value?.card.recommended ?? suggested) ?? ''
+    // The search catalog may point to a stale version or use a different registry.
+    const suggested = result.recommended
+    const installed = pending.value?.card.installed?.version
+    if (suggested && (!exactVersion(installed) || compareVersions(suggested, installed) > 0)) versionChoice.value = suggested
   } catch (cause) {
     if (request.signal.aborted) return
     versionsError.value = errorMessage(cause)
@@ -385,7 +367,7 @@ function closeDialog() {
               <template v-else>
                 <el-button v-if="card.installed.managed && !card.installed.pinned" :type="card.updatable ? 'primary' : 'default'" size="small"
                   :icon="Upload" :disabled="!canEdit" @click="open('update', card)">
-                  {{ card.updatable ? '更新到 v' + (card.recommended ?? card.version) : '切换版本' }}
+                  {{ card.updatable ? '检查更新' : '切换版本' }}
                 </el-button>
                 <el-button size="small" :icon="Setting" tag="a" :href="`/plugins?plugin=${encodeURIComponent(card.installed.id)}`"
                   @click.prevent="emit('navigate', `/plugins?plugin=${encodeURIComponent(card.installed!.id)}`)">配置</el-button>
@@ -414,7 +396,7 @@ function closeDialog() {
           <div v-if="needsVersion && pending.card.name" class="market-field">
             <label for="market-version">版本</label>
             <el-select id="market-version" v-model="versionChoice" filterable allow-create :loading="versionsLoading" placeholder="选择或输入完整版本号">
-              <el-option v-for="option in versions?.versions ?? []" :key="option.version" :value="option.version"
+              <el-option v-for="option in versions?.versions ?? []" :key="option.version" :value="option.version" :disabled="option.deprecated"
                 :label="`${option.version}${option.version === versions?.latest ? '（最新）' : ''}${option.deprecated ? '（已弃用）' : ''}${option.version === pending.card.installed?.version ? '（当前）' : ''}`" />
             </el-select>
             <p v-if="versionsError" class="market-error">无法读取版本列表：{{ versionsError }}。仍可手动输入版本号。</p>

@@ -1,15 +1,13 @@
-import { lstat, readFile } from 'node:fs/promises'
 import { createEnvironmentMarket, packageName, runtimeName, type PluginManager } from './environment.ts'
 import http from 'node:http'
 import https from 'node:https'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Context } from 'cordis'
 import { pluginPackagePrefix } from '@auto-mas/plugin-sdk/server/builtin-sources'
 import { catalogByteLimit, createCatalogCache, marketCatalogSources } from './market-catalog.ts'
 import { candidateOf, compareVersions, describeMarketPackage, exactVersion, marketCategories, object,
-  parseCatalogData, searchCatalog, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type SearchCandidate } from './catalog.ts'
+  parseCatalogData, publishedVersions, searchCatalog, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type SearchCandidate } from './catalog.ts'
 export { compareVersions, describeMarketPackage, exactVersion, marketCategories, marketStatuses, type MarketItem } from './catalog.ts'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { Schema } from '@auto-mas/plugin-sdk/server/schema'
@@ -32,7 +30,7 @@ function marketEndpoint(normalize: (address: string) => string) {
 /** Mirrors the `registry` and `search` sections of Koishi's market configuration. */
 export const marketConfig = Schema.object({
   registry: Schema.object({
-    endpoint: marketEndpoint(normalizeNpmRegistry).description('软件包源。auto 或留空时优先使用运行环境选择的源，然后读取 npm 配置。'),
+    endpoint: marketEndpoint(normalizeNpmRegistry).description('软件包源。auto 或留空时使用运行环境选择的源，未设置时使用公共 npm 源。'),
     timeout: Schema.natural().min(1000).max(600_000).step(1000).default(defaultTimeout).description('获取插件数据的超时时间（毫秒）。'),
   }).description('插件源设置'),
   search: Schema.object({
@@ -80,44 +78,6 @@ export function normalizeProxy(value: string): string {
     throw new Error('代理须为 http:// 或 https:// 地址，例如 http://127.0.0.1:7890')
   }
   return url.href
-}
-
-function npmrcValue(source: string, key: string, env: NodeJS.ProcessEnv) {
-  let found: string | undefined
-  for (const raw of source.split(/\r?\n/u)) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue
-    const index = line.indexOf('=')
-    if (index < 0 || line.slice(0, index).trim() !== key) continue
-    found = line.slice(index + 1).trim().replace(/^(['"])(.*)\1$/u, '$2')
-      .replace(/\$\{([^}]+)\}/gu, (_, name: string) => env[name] ?? '')
-  }
-  return found || undefined
-}
-
-async function nearestProject(start: string) {
-  for (let directory = resolve(start); ; directory = dirname(directory)) {
-    if (await lstat(join(directory, 'package.json')).then(() => true, () => false)) return directory
-    if (dirname(directory) === directory) return resolve(start)
-  }
-}
-
-/**
- * Resolves the registry the way npm does for this project: environment, project
- * `.npmrc`, then user `.npmrc`. Invalid values fall back to npm.
- */
-export async function npmConfigRegistry(options: { cwd?: string; env?: NodeJS.ProcessEnv; home?: string } = {}) {
-  const env = options.env ?? process.env
-  const candidates: [string, string | undefined][] = [['环境变量', env.npm_config_registry ?? env.NPM_CONFIG_REGISTRY]]
-  const read = (path: string) => readFile(path, 'utf8').then(text => npmrcValue(text, 'registry', env), () => undefined)
-  candidates.push(['项目 .npmrc', await read(join(await nearestProject(options.cwd ?? process.cwd()), '.npmrc'))])
-  candidates.push(['用户 .npmrc', await read(env.npm_config_userconfig ?? env.NPM_CONFIG_USERCONFIG ?? join(options.home ?? homedir(), '.npmrc'))])
-  for (const [source, value] of candidates) {
-    if (!value) continue
-    try { return { registry: normalizeNpmRegistry(value), source } }
-    catch { /* ignore untrusted registry URLs */ }
-  }
-  return { registry: publicNpmRegistry, source: '默认' }
 }
 
 /** A `fetch` subset that routes requests through an HTTP(S) proxy with Node's built-in proxy agent. */
@@ -354,8 +314,13 @@ export async function packageVersions(name: string, request: typeof fetch = fetc
   const tags = Object.fromEntries(Object.entries(object(packument['dist-tags'])).filter(([, version]) => exactVersion(version))) as Record<string, string>
   const versions = Object.entries(object(packument.versions)).filter(([version]) => exactVersion(version))
     .map(([version, manifest]) => ({ version, ...(typeof object(manifest).deprecated === 'string' && { deprecated: true }) }))
-    .sort((a, b) => compareVersions(b.version, a.version)).slice(0, 100)
-  return { name, latest: tags.latest ?? versions.find(item => !item.version.includes('-'))?.version ?? versions[0]?.version, tags, versions }
+    .sort((a, b) => compareVersions(b.version, a.version))
+  const result = publishedVersions(name, tags, versions)
+  // Keep latest visible even when many higher versions were published on another channel.
+  const recent = versions.slice(0, 100)
+  const latest = versions.find(item => item.version === result.latest)
+  if (latest && !recent.includes(latest)) recent.push(latest)
+  return { ...result, versions: recent }
 }
 
 export const marketUpgradesService = 'mas.market.upgrades'
@@ -375,18 +340,13 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         proxy?.close()
       })
 
-      let resolved: Promise<{ registry: string; source: string }> | undefined
-      const registry = () => resolved ??= (async () => {
+      async function registry() {
         const configured = config.registry.endpoint
         if (configured !== automaticEndpoint) return { registry: configured, source: '插件配置' }
         const source = manager.environment().registry
         if (source) return { registry: normalizeNpmRegistry(source), source: '运行环境' }
-        const found = await npmConfigRegistry()
-        return { registry: found.registry, source: `npm config · ${found.source}` }
-      })().catch(error => {
-        resolved = undefined
-        throw error
-      })
+        return { registry: publicNpmRegistry, source: '默认' }
+      }
       const sources = marketCatalogSources(config.search.endpoint)
       const catalog = sources.length ? createCatalogCache<Map<string, CatalogEntry>>(sources, join(dataDir, 'plugins', 'market-catalog'), config.search.timeout,
         lifecycle.signal, (url, timeout, lastCatalog) => fetchCatalog(url, searchRequest, {
