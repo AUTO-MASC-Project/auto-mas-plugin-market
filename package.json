@@ -63,7 +63,7 @@
     "semver": "7.8.6"
   },
   "devDependencies": {
-    "@auto-mas/plugin-sdk": "0.2.0",
+    "@auto-mas/plugin-sdk": "0.4.0",
     "@element-plus/icons-vue": "2.3.2",
     "@types/node": "24.19.2",
     "@types/semver": "7.8.0",
