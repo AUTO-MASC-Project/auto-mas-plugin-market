@@ -384,9 +384,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
       const market = createEnvironmentMarket(manager, registry, versions, lifecycle.signal)
       ctx.provide(marketUpgradesService, { previewAll: market.previewAll })
 
-      // Scoped user grants may include system.manage. Installing code still requires an administrator.
-      const actions = ['market.preview', 'market.apply', 'market.pin', 'market.rollback-environment']
-      const adminOnly = Object.fromEntries(actions.map(id => [id, () => undefined]))
+      // Installing code needs an administrator, which is what the default level asks for; the handlers check once more.
       function authorize(actor: { role: string } | undefined, confirmed: unknown) {
         if (actor?.role !== 'admin') throw new Error('仅管理员可更改运行环境')
         if (confirmed !== true) throw new Error('请先确认此操作')
@@ -413,7 +411,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           authorize(actor, input.confirmed)
           return market.rollback()
         },
-      }, { actions: adminOnly, queries: { 'market.dependencies': () => undefined } })
+      })
 
       ui.scope(ctx, {
         id: 'market', path: '/market', title: '插件市场', icon: 'market', view: 'builtin:market',
