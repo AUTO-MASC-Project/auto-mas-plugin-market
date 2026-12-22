@@ -4,7 +4,7 @@
     "type": "git",
     "url": "git+https://github.com/AUTO-MASC-Project/auto-mas-plugin-market.git"
   },
-  "version": "0.5.1",
+  "version": "0.7.0",
   "author": {
     "name": "Alirea",
     "url": "https://github.com/Alirea10"
@@ -45,18 +45,13 @@
     "views": [
       "market",
       "market-dependencies"
-    ],
-    "hostDependencies": {
-      "cordis": "4.0.0-rc.13",
-      "jsonc-parser": "~3.3.1",
-      "schemastery": "~3.18.0",
-      "tar": "~7.5.23",
-      "@auto-mas/plugin-sdk": "~0.2.0"
-    }
+    ]
   },
   "peerDependencies": {
-    "@auto-mas/plugin-sdk": "~0.2.0",
-    "@auto-mas/runtime": "^0.12.0"
+    "@auto-mas/plugin-sdk": "~0.4.0",
+    "@auto-mas/runtime": "^0.14.0",
+    "cordis": "4.0.0-rc.13",
+    "schemastery": "~3.18.0"
   },
   "packageManager": "yarn@4.14.1",
   "scripts": {
@@ -64,17 +59,19 @@
     "typecheck": "tsc -p tsconfig.json",
     "prepack": "node build.mjs"
   },
+  "dependencies": {
+    "semver": "7.8.6"
+  },
   "devDependencies": {
     "@auto-mas/plugin-sdk": "0.2.0",
     "@element-plus/icons-vue": "2.3.2",
     "@types/node": "24.19.2",
+    "@types/semver": "7.8.0",
     "@vitejs/plugin-vue": "6.0.11",
     "cordis": "4.0.0-rc.13",
     "element-plus": "2.14.8",
-    "jsonc-parser": "3.3.1",
     "monaco-editor": "0.58.0",
     "schemastery": "3.18.0",
-    "tar": "7.5.23",
     "typescript": "6.0.2",
     "vite": "8.3.8",
     "vue": "3.5.46"

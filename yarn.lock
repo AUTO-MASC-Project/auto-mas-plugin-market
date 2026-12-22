@@ -12,19 +12,21 @@ __metadata:
     "@auto-mas/plugin-sdk": "npm:0.2.0"
     "@element-plus/icons-vue": "npm:2.3.2"
     "@types/node": "npm:24.19.2"
+    "@types/semver": "npm:7.8.0"
     "@vitejs/plugin-vue": "npm:6.0.11"
     cordis: "npm:4.0.0-rc.13"
     element-plus: "npm:2.14.8"
-    jsonc-parser: "npm:3.3.1"
     monaco-editor: "npm:0.58.0"
     schemastery: "npm:3.18.0"
-    tar: "npm:7.5.23"
+    semver: "npm:7.8.6"
     typescript: "npm:6.0.2"
     vite: "npm:8.3.8"
     vue: "npm:3.5.46"
   peerDependencies:
-    "@auto-mas/plugin-sdk": ~0.2.0
-    "@auto-mas/runtime": ^0.12.0
+    "@auto-mas/plugin-sdk": ~0.4.0
+    "@auto-mas/runtime": ^0.14.0
+    cordis: 4.0.0-rc.13
+    schemastery: ~3.18.0
   peerDependenciesMeta:
     "@auto-mas/runtime":
       optional: true
@@ -364,6 +366,13 @@ __metadata:
   dependencies:
     undici-types: "npm:>=7.24.0 <7.24.7"
   checksum: 10c0/b51a7f8854007ad579dffdd0633d8addbfeb2c97cceb380f2eba0ed163638ec52e17565385a6cc04d54ac4ff99c70c64aee68a4ca45b6128c035e828794e29c5
+  languageName: node
+  linkType: hard
+
+"@types/semver@npm:7.8.0":
+  version: 7.8.0
+  resolution: "@types/semver@npm:7.8.0"
+  checksum: 10c0/46a1f38e36013448b279798e8b134e7e8de3b3630b1f40683903b9d57d36dd1d70838515570ed9a149fa09e9c381b9e39319b58d7b9f3b929b42ae2becff7aa3
   languageName: node
   linkType: hard
 
@@ -710,13 +719,6 @@ __metadata:
   version: 4.0.0
   resolution: "isexe@npm:4.0.0"
   checksum: 10c0/5884815115bceac452877659a9c7726382531592f43dc29e5d48b7c4100661aed54018cb90bd36cb2eaeba521092570769167acbb95c18d39afdccbcca06c5ce
-  languageName: node
-  linkType: hard
-
-"jsonc-parser@npm:3.3.1":
-  version: 3.3.1
-  resolution: "jsonc-parser@npm:3.3.1"
-  checksum: 10c0/269c3ae0a0e4f907a914bf334306c384aabb9929bd8c99f909275ebd5c2d3bc70b9bcd119ad794f339dec9f24b6a4ee9cd5a8ab2e6435e730ad4075388fc2ab6
   languageName: node
   linkType: hard
 
@@ -1067,7 +1069,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"semver@npm:^7.3.5":
+"semver@npm:7.8.6, semver@npm:^7.3.5":
   version: 7.8.6
   resolution: "semver@npm:7.8.6"
   bin:

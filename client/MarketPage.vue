@@ -1,50 +1,39 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { Box, Download, Delete, Refresh, RefreshLeft, Search, Setting, Upload, List, Plus } from '@element-plus/icons-vue'
-import { ElDialog, ElIcon, ElProgress, ElResult } from 'element-plus'
+import { Box, Delete, Refresh, Search, Setting, Upload, List, Plus } from '@element-plus/icons-vue'
+import { ElDialog, ElIcon } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
-import 'element-plus/es/components/progress/style/css'
-import 'element-plus/es/components/result/style/css'
-import RestartPrompt from './RestartPrompt.vue'
-import WidgetSection from '@auto-mas/plugin-sdk/web/WidgetSection.vue'
+import EnvironmentPlan from './EnvironmentPlan.vue'
+import type { Installed } from '../src/lib/environment.ts'
 import { errorMessage, type Page } from '@auto-mas/plugin-sdk/web/api'
-import { officialPackage } from '../src/lib/catalog.ts'
+import { compareVersions, exactVersion, officialPackage } from '../src/lib/catalog.ts'
 import { marketApi, runtimeApi } from './api.ts'
 
-type PendingApply = 'idle-switch' | 'auto-restart' | 'restart'
-type Kind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
+type Kind = 'install' | 'update' | 'uninstall'
 type Item = {
   name: string; version: string; recommended?: string | null; description: string; publisher: string; updated: string; keywords?: string[]
   author?: string; maintainers?: string[]
   links?: Record<string, string>; downloads?: number; category?: string; categoryId?: string; status?: string; statusId?: string
 }
-type Installed = {
-  id: string; name: string; title: string; version?: string; pendingVersion?: string; pendingApply?: PendingApply; description: string
-  enabled: boolean; status: string; sourceManaged?: boolean; builtin: boolean; required: boolean; canUninstall: boolean
-}
-type Operation = {
-  id: string; name: string; kind: Kind; version?: string; state: 'running' | 'success' | 'error'
-  steps: { time: string; text: string }[]; progress?: number; message?: string; started: string; finished?: string
-}
 type State = {
   installed: Installed[]
-  downloads: { name: string; version: string; size: number; downloaded: string }[]
-  operations: Operation[]
+  admin?: boolean
+  managed?: boolean
+  pending?: boolean
   settings: { registry: string; registrySource: string; searchEndpoint: string; proxy: boolean; registryTimeout: number; searchTimeout: number
     /** A static catalog page: browsing only, installs happen in MASC. */
     catalogOnly?: boolean; catalogUpdated?: string }
   categories: { id: string; label: string }[]
 }
-type Card = Item & { installed?: Installed; downloaded: string[]; operation?: Operation; updatable: boolean }
+type Card = Item & { installed?: Installed; updatable: boolean }
 type Versions = { latest?: string; recommended?: string | null; tags: Record<string, string>; versions: { version: string; deprecated?: boolean }[] }
 
 const props = defineProps<{ page: Page; refresh: number }>()
 const emit = defineEmits<{ changed: []; navigate: [href: string] }>()
-const { query, act } = inject(marketApi, runtimeApi)
+const { query } = inject(marketApi, runtimeApi)
 
 const prefix = 'auto-mas-plugin-'
-const pendingLabels: Record<PendingApply, string> = { 'idle-switch': '任务结束后切换到', 'auto-restart': '空闲时自动重启并切换到', restart: '重启后' }
-const labels: Record<Kind, string> = { download: '下载', install: '安装', update: '更新', uninstall: '卸载', rollback: '回退', 'remove-download': '删除下载' }
+const labels: Record<Kind, string> = { install: '安装', update: '更新', uninstall: '卸载' }
 const statusTypes: Record<string, 'success' | 'warning' | 'info' | 'danger' | 'primary'> = {
   stable: 'success', beta: 'primary', 'testing-welcome': 'warning', developing: 'warning', discouraged: 'danger', other: 'info',
 }
@@ -54,39 +43,16 @@ const applied = ref('')
 const category = ref('all')
 const items = shallowRef<Item[]>([])
 const state = shallowRef<State>()
-const restartPrompt = ref(false)
-const hasPending = computed(() => state.value?.installed.some(plugin => plugin.pendingApply === 'restart'))
+const plan = ref<InstanceType<typeof EnvironmentPlan>>()
+const canEdit = computed(() => state.value?.admin && state.value.managed && !state.value.pending)
 const catalogOnly = computed(() => state.value?.settings.catalogOnly === true)
 const copied = ref('')
 const searching = ref(false)
 const searchError = ref('')
 const searchEndpoint = ref('')
 const stateError = ref('')
-const showAdvanced = ref(false)
-const showHistory = ref(false)
 let searchRequest: AbortController | undefined
 let versionRequest: AbortController | undefined
-let poll: ReturnType<typeof setTimeout> | undefined
-
-function compare(left: string, right: string) {
-  const parse = (value: string) => {
-    const [core, pre] = value.split('+')[0].split(/-(.*)/su)
-    return { core: core.split('.').map(Number), pre: pre ? pre.split('.') : [] }
-  }
-  const a = parse(left)
-  const b = parse(right)
-  for (let index = 0; index < 3; index++) if (a.core[index] !== b.core[index]) return a.core[index] > b.core[index] ? 1 : -1
-  if (!a.pre.length || !b.pre.length) return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1
-  for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index++) {
-    const x = a.pre[index]
-    const y = b.pre[index]
-    if (x === undefined || y === undefined) return x === undefined ? -1 : 1
-    if (x === y) continue
-    if (/^\d+$/.test(x) && /^\d+$/.test(y)) return Number(x) > Number(y) ? 1 : -1
-    return x > y ? 1 : -1
-  }
-  return 0
-}
 
 const shortName = (name: string) => {
   const base = name.slice(name.lastIndexOf('/') + 1)
@@ -101,39 +67,26 @@ const formatDate = (value: string) => {
   const time = Date.parse(value)
   return Number.isFinite(time) ? new Date(time).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : value
 }
-const formatTime = (value: string) => {
-  const time = Date.parse(value)
-  return Number.isFinite(time) ? new Date(time).toLocaleTimeString('zh-CN', { hour12: false }) : ''
-}
 const formatCount = (value: number) => value >= 10000 ? `${(value / 10000).toFixed(1)} 万` : String(value)
-
-const running = computed(() => state.value?.operations.filter(operation => operation.state === 'running') ?? [])
 
 const cards = computed<Card[]>(() => {
   const current = state.value
   const byName = new Map<string, Card>()
   const decorate = (item: Item): Card => {
     const installed = current?.installed.find(plugin => plugin.name === item.name)
-    const active = installed?.pendingVersion ?? installed?.version
+    const active = installed?.version
     const target = item.recommended === undefined ? item.version : item.recommended
     return {
       ...item, installed,
-      downloaded: current?.downloads.filter(entry => entry.name === item.name).map(entry => entry.version) ?? [],
-      operation: running.value.find(operation => operation.name === item.name),
-      updatable: !!installed && !installed.sourceManaged && !!active && !!target && /^\d/.test(target) && compare(target, active) > 0,
+      updatable: !!installed?.managed && !installed.pinned && exactVersion(active) && exactVersion(target) && compareVersions(target, active) > 0,
     }
   }
   for (const item of items.value) byName.set(item.name, decorate(item))
-  // Installed and downloaded packages stay visible even when the search does not list them.
+  // Installed packages stay visible even when the search does not list them.
   for (const plugin of current?.installed ?? []) {
     if (!byName.has(plugin.name)) {
       byName.set(plugin.name, decorate({ name: plugin.name, version: plugin.version ?? '', description: plugin.description,
         publisher: '', updated: '' }))
-    }
-  }
-  for (const download of current?.downloads ?? []) {
-    if (!byName.has(download.name)) {
-      byName.set(download.name, decorate({ name: download.name, version: download.version, description: '已下载，尚未安装。', publisher: '', updated: '' }))
     }
   }
   return [...byName.values()]
@@ -154,7 +107,6 @@ const filters = computed(() => {
     ...catalogOnly.value ? [] : [
       { id: 'installed', label: '已安装', count: list.filter(card => card.installed).length },
       { id: 'updates', label: '可更新', count: list.filter(card => card.updatable).length },
-      { id: 'downloaded', label: '已下载', count: list.filter(card => card.downloaded.length).length },
     ],
   ]
   const categories = (state.value?.categories ?? []).map(entry => ({ ...entry, count: market.filter(card => card.categoryId === entry.id).length }))
@@ -170,7 +122,6 @@ const visible = computed(() => {
     case 'official': return market.filter(card => officialPackage(card.name))
     case 'installed': return list.filter(card => card.installed)
     case 'updates': return list.filter(card => card.updatable)
-    case 'downloaded': return list.filter(card => card.downloaded.length)
     case 'other': return market.filter(card => !card.categoryId || card.categoryId === 'other')
     default: return market.filter(card => card.categoryId === category.value)
   }
@@ -183,8 +134,6 @@ async function loadState() {
   } catch (cause) {
     stateError.value = errorMessage(cause)
   }
-  clearTimeout(poll)
-  if (running.value.length) poll = setTimeout(loadState, 700)
 }
 
 async function loadItems() {
@@ -238,49 +187,35 @@ onMounted(() => {
 onScopeDispose(() => {
   headerSize?.disconnect()
   searchRequest?.abort()
-  clearTimeout(poll)
   versionRequest?.abort()
 })
 
-// Confirmation and progress share one dialog so the user sees the outcome of what they approved.
 const dialog = ref(false)
-const pending = ref<{ kind: Kind; card: Card; operationId?: string; error?: string }>()
+const pending = ref<{ kind: Kind; card: Card }>()
 const manual = ref(false)
 const manualName = ref('')
 const versionChoice = ref('')
 const versions = shallowRef<Versions>()
 const versionsLoading = ref(false)
 const versionsError = ref('')
-const submitting = ref(false)
-watch(() => state.value?.installed, (current, previous) => {
-  if (!current || !previous || submitting.value) return
-  const staged = new Map(previous.map(plugin => [plugin.id, plugin.pendingVersion]))
-  if (current.some(plugin => plugin.pendingApply === 'restart' && plugin.pendingVersion !== staged.get(plugin.id))) {
-    restartPrompt.value = true
-  }
-})
-const tracked = computed(() => {
-  const id = pending.value?.operationId
-  if (id) return state.value?.operations.find(operation => operation.id === id)
-  return undefined
-})
-const needsVersion = computed(() => !!pending.value && ['install', 'update', 'download'].includes(pending.value.kind))
+const needsVersion = computed(() => pending.value?.kind !== 'uninstall')
 
 async function loadVersions(name: string) {
   versionRequest?.abort()
   const request = new AbortController()
   versionRequest = request
   versions.value = undefined
-  const card = pending.value?.card
-  versionChoice.value = card?.downloaded.includes(card.version) && !items.value.some(item => item.name === name) ? card.version : ''
+  versionChoice.value = ''
   versionsError.value = ''
   versionsLoading.value = true
   try {
     const result = await query('market.versions', { name, manual: manual.value }, request.signal) as Versions
     if (request.signal.aborted) return
     versions.value = result
-    const suggested = result.recommended === undefined ? result.latest : result.recommended
-    if (!versionChoice.value) versionChoice.value = suggested ?? ''
+    // The search catalog may point to a stale version or use a different registry.
+    const suggested = result.recommended
+    const installed = pending.value?.card.installed?.version
+    if (suggested && (!exactVersion(installed) || compareVersions(suggested, installed) > 0)) versionChoice.value = suggested
   } catch (cause) {
     if (request.signal.aborted) return
     versionsError.value = errorMessage(cause)
@@ -303,7 +238,7 @@ function openManual() {
   versionChoice.value = ''
   versions.value = undefined
   versionsError.value = ''
-  pending.value = { kind: 'install', card: { name: '', version: '', description: '', publisher: '', updated: '', downloaded: [], updatable: false } }
+  pending.value = { kind: 'install', card: { name: '', version: '', description: '', publisher: '', updated: '', updatable: false } }
   dialog.value = true
 }
 
@@ -315,57 +250,13 @@ function lookupManual() {
   void loadVersions(name)
 }
 
-async function confirm() {
+function preview() {
   const current = pending.value
-  if (!current || submitting.value) return
-  submitting.value = true
-  current.error = undefined
-  const version = needsVersion.value ? versionChoice.value.trim() : current.kind === 'remove-download' ? current.card.downloaded[0] : undefined
-  const before = new Set(state.value?.operations.map(operation => operation.id))
-  const request = act(`market.${current.kind}`, { name: current.card.name, version: version || undefined, confirmed: true })
-  // Pick up the new operation record so its steps stream into the dialog while the request runs.
-  const follow = async () => {
-    for (let attempt = 0; attempt < 10 && !current.operationId && submitting.value; attempt++) {
-      await new Promise(done => setTimeout(done, 250))
-      await loadState()
-      current.operationId = state.value?.operations.find(operation => !before.has(operation.id) && operation.name === current.card.name)?.id
-      pending.value = { ...current }
-    }
-  }
-  void follow()
-  try {
-    const result = await request as { restartRequired?: boolean }
-    if (result?.restartRequired) restartPrompt.value = true
-    emit('changed')
-  } catch (cause) {
-    current.error = errorMessage(cause)
-  } finally {
-    submitting.value = false
-    await loadState()
-    current.operationId ??= state.value?.operations.find(operation => !before.has(operation.id) && operation.name === current.card.name)?.id
-    pending.value = { ...current }
-  }
+  if (!current || !canEdit.value) return
+  const version = current.kind === 'uninstall' ? null : versionChoice.value.trim()
+  closeDialog()
+  void plan.value?.preview({ [current.card.name]: version })
 }
-
-const started = computed(() => submitting.value || !!tracked.value || !!pending.value?.error)
-
-const warning = computed(() => {
-  const current = pending.value
-  if (!current) return ''
-  const card = current.card
-  switch (current.kind) {
-    case 'install': return card.installed?.builtin || manualBuiltin(card.name)
-      ? '安装后可即时切换的插件会直接生效。'
-      : '第三方插件安装后默认停用。启用后，插件会以 AUTO-MASC 后端的账户权限运行，请只安装你信任的插件。'
-    case 'update': return '更新后将重新加载插件并保留当前配置。有任务运行时会在任务结束后切换。'
-    case 'download': return '只下载并校验归档，不会登记或运行插件。之后可以离线安装。'
-    case 'uninstall': return '将停用并注销此插件，删除其配置和暂存文件。此操作无法撤销。'
-    case 'rollback': return card.installed?.pendingVersion ? '将撤销待应用的版本，保持当前版本。' : '将恢复上一版本并重新加载插件。'
-    case 'remove-download': return '将删除本地保存的插件归档。'
-  }
-  return ''
-})
-const manualBuiltin = (name: string) => name.startsWith('@auto-mas/')
 
 const history = shallowRef<{ card: Card; versions?: Versions; error?: string }>()
 async function openVersions(card: Card) {
@@ -382,25 +273,21 @@ async function openVersions(card: Card) {
 function closeDialog() {
   versionRequest?.abort()
   dialog.value = false
-  if (!submitting.value) pending.value = undefined
+  pending.value = undefined
 }
 </script>
 
 <template>
   <div ref="page" class="market-page">
-    <RestartPrompt v-model="restartPrompt" />
+    <EnvironmentPlan v-if="!catalogOnly" ref="plan" @applied="emit('changed'); loadState()" />
     <div ref="header" class="market-header">
       <div class="market-toolbar" role="search" aria-label="搜索插件">
         <el-input v-model="search" :prefix-icon="Search" clearable aria-label="搜索插件" placeholder="搜索插件名称、简介或关键词" @keyup.enter="applied = search.trim()" />
         <el-button :icon="Refresh" :loading="searching" @click="loadItems(); loadState()">刷新</el-button>
         <el-button v-if="catalogOnly" type="primary" @click="copySource">复制源地址</el-button>
         <template v-else>
-          <el-button @click="emit('navigate', '/market/dependencies')">依赖管理</el-button>
-          <el-button v-if="hasPending" @click="restartPrompt = true">重启应用待生效版本</el-button>
-          <el-button :icon="Plus" @click="openManual">按包名安装</el-button>
-          <el-button :icon="List" @click="showHistory = !showHistory">
-            操作记录<span v-if="running.length" class="market-running-count">{{ running.length }}</span>
-          </el-button>
+          <el-button v-if="state?.admin" @click="emit('navigate', '/market/dependencies')">环境与依赖</el-button>
+          <el-button :icon="Plus" :disabled="!canEdit" @click="openManual">按包名安装</el-button>
         </template>
       </div>
 
@@ -419,18 +306,8 @@ function closeDialog() {
 
     <el-alert v-if="stateError" :title="stateError" type="error" :closable="false" show-icon />
 
-    <section v-if="showHistory" class="market-history" aria-label="操作记录">
-      <header><h2>操作记录</h2><el-button text size="small" @click="showHistory = false">收起</el-button></header>
-      <p v-if="!state?.operations.length" class="market-muted">本次运行中尚未执行市场操作。</p>
-      <ol v-else>
-        <li v-for="operation in state.operations" :key="operation.id" :class="`is-${operation.state}`">
-          <span class="market-history-state">{{ operation.state === 'running' ? '进行中' : operation.state === 'success' ? '完成' : '失败' }}</span>
-          <span>{{ labels[operation.kind] }} <b>{{ operation.name }}</b><template v-if="operation.version">@{{ operation.version }}</template></span>
-          <span class="market-muted">{{ operation.message ?? operation.steps.at(-1)?.text }}</span>
-          <time class="market-muted">{{ formatTime(operation.started) }}</time>
-        </li>
-      </ol>
-    </section>
+    <el-alert v-if="state && !catalogOnly && (!state.managed || !state.admin)" type="info" title="只有托管 npm 环境的管理员可在此安装、更新或卸载插件。" :closable="false" show-icon />
+    <el-alert v-else-if="state?.pending" type="warning" title="已有运行环境等待切换，请重启后再更改依赖。" :closable="false" show-icon />
 
     <div class="market-layout">
       <nav class="market-categories" aria-label="插件分类">
@@ -455,7 +332,7 @@ function closeDialog() {
         </p>
 
         <div class="market-grid">
-          <article v-for="card in visible" :key="card.name" class="market-card" :class="{ 'is-busy': card.operation }">
+          <article v-for="card in visible" :key="card.name" class="market-card">
             <header class="market-card-head">
               <span class="market-avatar" aria-hidden="true">{{ avatar(card) }}</span>
               <div class="market-card-title">
@@ -469,9 +346,8 @@ function closeDialog() {
               <el-tag v-if="card.installed" size="small" type="success" effect="plain">
                 已安装 {{ card.installed.version ? `v${card.installed.version}` : '' }}
               </el-tag>
-              <el-tag v-if="card.installed?.pendingVersion" size="small" type="warning" effect="plain">{{ pendingLabels[card.installed.pendingApply ?? 'restart'] }} v{{ card.installed.pendingVersion }}</el-tag>
+              <el-tag v-if="card.installed?.pinned" size="small" type="info" effect="plain">已锁定</el-tag>
               <el-tag v-if="card.updatable" size="small" type="primary">可更新</el-tag>
-              <el-tag v-if="card.downloaded.length && !card.installed" size="small" type="info" effect="plain">已下载 v{{ card.downloaded[0] }}</el-tag>
               <el-tag v-if="card.status" size="small" :type="statusTypes[card.statusId ?? 'other']" effect="light">{{ card.status }}</el-tag>
               <el-tag v-if="card.category" size="small" type="info" effect="plain">{{ card.category }}</el-tag>
               <el-tag v-if="officialPackage(card.name)" size="small" type="success" effect="dark" title="由 AUTO-MASC 组织发布">官方</el-tag>
@@ -496,27 +372,17 @@ function closeDialog() {
               </dl>
             </details>
 
-            <div v-if="card.operation" class="market-card-progress" role="status">
-              <span>{{ labels[card.operation.kind] }}中 · {{ card.operation.steps.at(-1)?.text }}</span>
-              <ElProgress :percentage="card.operation.progress ?? 0" :indeterminate="card.operation.progress === undefined" :show-text="false" :stroke-width="4" />
-            </div>
-
             <footer class="market-actions">
               <el-button v-if="catalogOnly" size="small" :icon="List" @click="openVersions(card)">历史版本</el-button>
-              <template v-else-if="!card.installed">
-                <el-button type="primary" size="small" :icon="Box" :disabled="!!card.operation" @click="open('install', card)">安装</el-button>
-                <el-button v-if="!card.downloaded.length" size="small" :icon="Download" :disabled="!!card.operation" @click="open('download', card)">下载</el-button>
-                <el-button v-else size="small" :icon="Delete" :disabled="!!card.operation" @click="open('remove-download', card)">删除下载</el-button>
-              </template>
+              <el-button v-else-if="!card.installed" type="primary" size="small" :icon="Box" :disabled="!canEdit" @click="open('install', card)">安装</el-button>
               <template v-else>
-                <el-button v-if="card.updatable" type="primary" size="small" :icon="Upload" :disabled="!!card.operation" @click="open('update', card)">
-                  更新到 v{{ card.recommended ?? card.version }}
+                <el-button v-if="card.installed.managed && !card.installed.pinned" :type="card.updatable ? 'primary' : 'default'" size="small"
+                  :icon="Upload" :disabled="!canEdit" @click="open('update', card)">
+                  {{ card.updatable ? '检查更新' : '切换版本' }}
                 </el-button>
-                <el-button v-else-if="!card.installed.sourceManaged" size="small" :icon="Upload" :disabled="!!card.operation" @click="open('update', card)">切换版本</el-button>
-                <el-button v-if="card.installed.pendingVersion" size="small" :icon="RefreshLeft" :disabled="!!card.operation" @click="open('rollback', card)">撤销更新</el-button>
                 <el-button size="small" :icon="Setting" tag="a" :href="`/plugins?plugin=${encodeURIComponent(card.installed.id)}`"
                   @click.prevent="emit('navigate', `/plugins?plugin=${encodeURIComponent(card.installed!.id)}`)">配置</el-button>
-                <el-button v-if="card.installed.canUninstall" size="small" type="danger" plain :icon="Delete" :disabled="!!card.operation"
+                <el-button v-if="card.installed.canUninstall && !card.installed.pinned" size="small" type="danger" plain :icon="Delete" :disabled="!canEdit"
                   @click="open('uninstall', card)">卸载</el-button>
               </template>
               <a v-if="card.links?.npm ?? card.links?.homepage" class="market-link" :href="card.links?.homepage ?? card.links?.npm" target="_blank" rel="noopener noreferrer">主页</a>
@@ -526,18 +392,10 @@ function closeDialog() {
       </section>
     </div>
 
-    <section v-if="!catalogOnly" class="market-advanced">
-      <el-button text :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">{{ showAdvanced ? '收起高级操作' : '高级操作' }}</el-button>
-      <div v-if="showAdvanced" class="market-advanced-body">
-        <WidgetSection v-for="widget in page.components" :key="widget.action ?? widget.title" :widget="widget" :refresh="refresh"
-          :compact-tables="false" @changed="emit('changed'); loadState()" @navigate="href => emit('navigate', href)" />
-      </div>
-    </section>
-
     <ElDialog v-model="dialog" :title="pending ? `${labels[pending.kind]}${pending.card.name ? ` ${title(pending.card)}` : '插件'}` : ''"
-      width="min(520px, calc(100vw - 32px))" :close-on-click-modal="!submitting" @close="closeDialog">
+      width="min(520px, calc(100vw - 32px))" @close="closeDialog">
       <template v-if="pending">
-        <div v-if="!started" class="market-confirm">
+        <div class="market-confirm">
           <div v-if="manual" class="market-field">
             <label for="market-manual-name">npm 包名</label>
             <div class="market-inline">
@@ -549,36 +407,21 @@ function closeDialog() {
           <div v-if="needsVersion && pending.card.name" class="market-field">
             <label for="market-version">版本</label>
             <el-select id="market-version" v-model="versionChoice" filterable allow-create :loading="versionsLoading" placeholder="选择或输入完整版本号">
-              <el-option v-for="option in versions?.versions ?? []" :key="option.version" :value="option.version"
+              <el-option v-for="option in versions?.versions ?? []" :key="option.version" :value="option.version" :disabled="option.deprecated"
                 :label="`${option.version}${option.version === versions?.latest ? '（最新）' : ''}${option.deprecated ? '（已弃用）' : ''}${option.version === pending.card.installed?.version ? '（当前）' : ''}`" />
             </el-select>
             <p v-if="versionsError" class="market-error">无法读取版本列表：{{ versionsError }}。仍可手动输入版本号。</p>
-            <p v-if="pending.card.downloaded.includes(versionChoice)" class="market-muted">此版本已下载，将直接使用本地归档。</p>
           </div>
-          <el-alert :title="warning" :type="pending.kind === 'uninstall' || pending.kind === 'install' ? 'warning' : 'info'" :closable="false" show-icon />
-        </div>
-
-        <div v-else class="market-progress" role="status" aria-live="polite">
-          <ElProgress v-if="submitting || tracked?.state === 'running'" :percentage="tracked?.progress ?? 0"
-            :indeterminate="tracked?.progress === undefined" :show-text="tracked?.progress !== undefined" />
-          <ElResult v-else-if="pending.error || tracked?.state === 'error'" icon="error" :title="`${labels[pending.kind]}失败`"
-            :sub-title="pending.error ?? tracked?.message" />
-          <ElResult v-else icon="success" :title="`${labels[pending.kind]}完成`" :sub-title="tracked?.message" />
-          <ol v-if="tracked?.steps.length" class="market-steps">
-            <li v-for="(step, index) in tracked.steps" :key="index"><time>{{ formatTime(step.time) }}</time>{{ step.text }}</li>
-          </ol>
-          <p v-if="submitting" class="market-muted">可以关闭此窗口，操作会在后台继续，进度显示在插件卡片上。</p>
+          <el-alert v-if="pending.kind === 'install'" title="插件将在后端账户权限下运行，请只安装你信任的插件。"
+            type="warning" :closable="false" show-icon />
+          <el-alert v-if="pending.kind === 'uninstall'" title="卸载后，依赖该插件的任务可能无法执行。"
+            type="warning" :closable="false" show-icon />
         </div>
       </template>
       <template #footer>
-        <template v-if="pending && !started">
-          <el-button @click="closeDialog">取消</el-button>
-          <el-button :type="pending.kind === 'uninstall' ? 'danger' : 'primary'" :loading="submitting"
-            :disabled="!pending.card.name || (needsVersion && !versionChoice.trim())" @click="confirm">
-            确认{{ labels[pending.kind] }}
-          </el-button>
-        </template>
-        <el-button v-else @click="closeDialog">{{ submitting ? '后台运行' : '关闭' }}</el-button>
+        <el-button @click="closeDialog">取消</el-button>
+        <el-button type="primary" :disabled="!canEdit || !pending?.card.name || (manual && manualName.trim() !== pending.card.name)
+          || (needsVersion && (versionsLoading || !versionChoice.trim()))" @click="preview">预检变更</el-button>
       </template>
     </ElDialog>
 
@@ -612,25 +455,11 @@ function closeDialog() {
 .market-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .market-toolbar .el-input { flex: 1 1 260px; min-width: 0; max-width: 520px; }
 .market-toolbar .el-button + .el-button { margin-left: 0; }
-.market-running-count {
-  display: inline-grid; place-items: center; min-width: 18px; height: 18px; margin-left: 6px; padding: 0 5px;
-  border-radius: 9px; background: var(--mas-primary); color: var(--mas-on-primary); font-size: 11px;
-}
 .market-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; color: var(--mas-muted); font-size: 12px; }
 .market-sources b { color: var(--mas-text); font-weight: 600; }
 .market-sources a { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: auto; color: var(--mas-primary); text-decoration: none; }
 .market-muted { color: var(--mas-muted); font-size: 12px; }
 .market-error { color: var(--mas-danger); font-size: 12px; }
-
-.market-history { padding: 12px 14px; border: 1px solid var(--mas-border); border-radius: 12px; background: var(--mas-surface); }
-.market-history header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.market-history h2 { font-size: 14px; }
-.market-history ol { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.market-history li { display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; gap: 10px; font-size: 13px; }
-.market-history-state { padding: 1px 7px; border-radius: 6px; background: var(--mas-neutral-bg); font-size: 11px; }
-.market-history .is-running .market-history-state { background: var(--mas-warning-bg); color: var(--mas-warning); }
-.market-history .is-success .market-history-state { background: var(--mas-success-bg); color: var(--mas-success); }
-.market-history .is-error .market-history-state { background: var(--mas-danger-bg); color: var(--mas-danger); }
 
 .market-layout { display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 16px; align-items: start; }
 .market-categories {
@@ -659,7 +488,6 @@ function closeDialog() {
   transition: border-color .15s, box-shadow .15s;
 }
 .market-card:hover { border-color: var(--mas-accent-border, var(--mas-primary)); box-shadow: 0 4px 16px rgb(0 0 0 / 6%); }
-.market-card.is-busy { border-color: var(--mas-primary); }
 .market-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .market-avatar {
   display: grid; flex: none; place-items: center; width: 38px; height: 38px; border-radius: 10px;
@@ -681,32 +509,21 @@ function closeDialog() {
 .market-meta dd { margin: 0; overflow-wrap: anywhere; }
 .market-details summary { cursor: pointer; color: var(--mas-primary); font-size: 12px; }
 .market-details dl { display: grid; margin-top: 6px; }
-.market-card-progress { display: grid; gap: 5px; color: var(--mas-muted); font-size: 12px; }
 .market-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid var(--mas-border); }
 .market-actions .el-button + .el-button { margin-left: 0; }
 .market-link { margin-inline-start: auto; color: var(--mas-primary); font-size: 12px; text-decoration: none; }
 
-.market-advanced { display: grid; gap: 10px; }
-.market-advanced > .el-button { justify-self: start; }
-.market-advanced-body { display: grid; gap: 14px; }
-
-.market-confirm, .market-progress { display: grid; gap: 14px; }
+.market-confirm { display: grid; gap: 14px; }
 .market-confirm-name code { padding: 2px 6px; border-radius: 6px; background: var(--mas-neutral-bg); font-size: 13px; overflow-wrap: anywhere; }
 .market-field { display: grid; gap: 6px; }
 .market-field label { font-size: 13px; font-weight: 600; }
 .market-field .el-select { width: 100%; }
 .market-inline { display: flex; gap: 8px; }
-.market-steps { display: grid; gap: 4px; max-height: 220px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: 8px;
-  background: var(--mas-console); color: var(--mas-console-text); font-family: ui-monospace, monospace; font-size: 12px; list-style: none; }
-.market-steps time { margin-right: 8px; color: var(--mas-console-muted); }
-.market-progress :deep(.el-result) { padding: 8px 0; }
-
 @media (max-width: 760px) {
   .market-header { position: static; }
   .market-layout { grid-template-columns: 1fr; }
   .market-categories { position: static; display: flex; overflow-x: auto; }
   .market-categories h3 { display: none; }
   .market-categories button { flex: none; }
-  .market-history li { grid-template-columns: auto 1fr; }
 }
 </style>

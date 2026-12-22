@@ -1,16 +1,13 @@
-import { fetchPluginTarball, installMarketPlugin } from '@auto-mas/plugin-sdk/server/market'
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { createEnvironmentMarket, packageName, runtimeName, type PluginManager } from './environment.ts'
 import http from 'node:http'
 import https from 'node:https'
-import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Context } from 'cordis'
 import { pluginPackagePrefix } from '@auto-mas/plugin-sdk/server/builtin-sources'
 import { catalogByteLimit, createCatalogCache, marketCatalogSources } from './market-catalog.ts'
-import { candidateOf, compareVersions, describeMarketPackage, discoverableName, exactVersion, httpsLinks, marketCategories, object, packagePeople,
-  parseCatalogData, searchCatalog, stableVersion, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type SearchCandidate } from './catalog.ts'
+import { candidateOf, compareVersions, describeMarketPackage, exactVersion, httpsLinks, marketCategories, object, packagePeople,
+  parseCatalogData, publishedVersions, searchCatalog, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type SearchCandidate } from './catalog.ts'
 export { compareVersions, describeMarketPackage, exactVersion, marketCategories, marketStatuses, type MarketItem } from './catalog.ts'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { Schema } from '@auto-mas/plugin-sdk/server/schema'
@@ -18,7 +15,6 @@ import type { UiRegistry } from '@auto-mas/plugin-sdk/server/ui'
 
 export const publicNpmRegistry = 'https://registry.npmjs.org/'
 const searchTerm = pluginPackagePrefix.slice(0, -1)
-const legacyKeyword = 'cordis-mas-plugin'
 const searchLimit = 30
 const manifestConcurrency = 6
 const defaultTimeout = 30_000
@@ -34,7 +30,7 @@ function marketEndpoint(normalize: (address: string) => string) {
 /** Mirrors the `registry` and `search` sections of Koishi's market configuration. */
 export const marketConfig = Schema.object({
   registry: Schema.object({
-    endpoint: marketEndpoint(normalizeNpmRegistry).description('插件下载源。auto 或留空时跟随 npm 配置，未配置时使用 npm 官方源。'),
+    endpoint: marketEndpoint(normalizeNpmRegistry).description('软件包源。auto 或留空时使用运行环境选择的源，未设置时使用公共 npm 源。'),
     timeout: Schema.natural().min(1000).max(600_000).step(1000).default(defaultTimeout).description('获取插件数据的超时时间（毫秒）。'),
   }).description('插件源设置'),
   search: Schema.object({
@@ -46,9 +42,7 @@ export const marketConfig = Schema.object({
 export type MarketConfig = ReturnType<typeof marketConfig>
 
 
-type Register = (name: string, source: string) => Promise<unknown>
-type Progress = (event: { phase: 'manifest' | 'download' | 'verify'; received?: number; total?: number }) => void
-type RequestOptions = { signal?: AbortSignal; timeout?: number; headers?: Record<string, string>; redirects?: number; sameOrigin?: boolean; progress?: (received: number, total?: number) => void }
+type RequestOptions = { signal?: AbortSignal; timeout?: number; headers?: Record<string, string>; redirects?: number; sameOrigin?: boolean }
 export type SearchOptions = {
   /** npm registry base URL, or a static `.json` catalog in npm search response format. */
   endpoint?: string
@@ -58,14 +52,11 @@ export type SearchOptions = {
   registryTimeout?: number
 }
 
-export function validTarballIntegrity(value: unknown): value is string {
-  return typeof value === 'string' && /^sha512-[a-zA-Z0-9+/]{86}==$/.test(value)
-}
-
 export function normalizeNpmRegistry(value: string): string {
   const url = value.length <= 2048 ? URL.parse(value) : null
-  if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
-    throw new Error('请输入不带凭据、查询参数和片段的 HTTPS npm 注册表')
+  if (!url || url.username || url.password || url.search || url.hash ||
+      !(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) {
+    throw new Error('请输入不带凭据、查询参数和片段的 HTTPS 或本机回环 npm 注册表')
   }
   if (!url.pathname.endsWith('/')) url.pathname += '/'
   return url.href
@@ -87,44 +78,6 @@ export function normalizeProxy(value: string): string {
     throw new Error('代理须为 http:// 或 https:// 地址，例如 http://127.0.0.1:7890')
   }
   return url.href
-}
-
-function npmrcValue(source: string, key: string, env: NodeJS.ProcessEnv) {
-  let found: string | undefined
-  for (const raw of source.split(/\r?\n/u)) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue
-    const index = line.indexOf('=')
-    if (index < 0 || line.slice(0, index).trim() !== key) continue
-    found = line.slice(index + 1).trim().replace(/^(['"])(.*)\1$/u, '$2')
-      .replace(/\$\{([^}]+)\}/gu, (_, name: string) => env[name] ?? '')
-  }
-  return found || undefined
-}
-
-async function nearestProject(start: string) {
-  for (let directory = resolve(start); ; directory = dirname(directory)) {
-    if (await lstat(join(directory, 'package.json')).then(() => true, () => false)) return directory
-    if (dirname(directory) === directory) return resolve(start)
-  }
-}
-
-/**
- * Resolves the registry the way npm does for this project: environment, project
- * `.npmrc`, then user `.npmrc`. Invalid or non-HTTPS values fall back to npm.
- */
-export async function npmConfigRegistry(options: { cwd?: string; env?: NodeJS.ProcessEnv; home?: string } = {}) {
-  const env = options.env ?? process.env
-  const candidates: [string, string | undefined][] = [['环境变量', env.npm_config_registry ?? env.NPM_CONFIG_REGISTRY]]
-  const read = (path: string) => readFile(path, 'utf8').then(text => npmrcValue(text, 'registry', env), () => undefined)
-  candidates.push(['项目 .npmrc', await read(join(await nearestProject(options.cwd ?? process.cwd()), '.npmrc'))])
-  candidates.push(['用户 .npmrc', await read(env.npm_config_userconfig ?? env.NPM_CONFIG_USERCONFIG ?? join(options.home ?? homedir(), '.npmrc'))])
-  for (const [source, value] of candidates) {
-    if (!value) continue
-    try { return { registry: normalizeNpmRegistry(value), source } }
-    catch { /* npm accepts HTTP registries, but plugin downloads require HTTPS. */ }
-  }
-  return { registry: publicNpmRegistry, source: '默认' }
 }
 
 /** A `fetch` subset that routes requests through an HTTP(S) proxy with Node's built-in proxy agent. */
@@ -154,11 +107,6 @@ export function proxyFetch(proxy: string) {
     outgoing.end()
   })) as typeof fetch
   return { request, close() { for (const agent of Object.values(agents)) agent.destroy() } }
-}
-
-function validMarketPackage(manifest: JsonRecord) {
-  // Packages published with the old keyword remain addressable for exact installs and updates.
-  return discoverableName(manifest.name) || (Array.isArray(manifest.keywords) && manifest.keywords.includes(legacyKeyword))
 }
 
 async function requestBytes(url: URL, maxBytes: number, request: typeof fetch, options: RequestOptions = {}): Promise<Buffer> {
@@ -206,7 +154,6 @@ async function requestBytes(url: URL, maxBytes: number, request: typeof fetch, o
         throw new Error('npm 响应超出允许的大小')
       }
       chunks.push(value)
-      options.progress?.(size, total)
     }
   } catch (error) {
     await reader.cancel().catch(() => undefined)
@@ -367,129 +314,30 @@ export async function searchMarket(search = '', request: typeof fetch = fetch, o
 export async function packageVersions(name: string, request: typeof fetch = fetch, options: { registry?: string; timeout?: number; signal?: AbortSignal } = {}) {
   if (!validName(name)) throw new Error('请输入有效的 npm 包名')
   const registry = normalizeNpmRegistry(options.registry ?? publicNpmRegistry)
-  const packument = await requestJson(new URL(encodeURIComponent(name), registry), 32 * 1024 * 1024, request,
+  const packument = await requestJson(new URL(name.replace('/', '%2f'), registry), 32 * 1024 * 1024, request,
     { timeout: options.timeout, signal: options.signal, headers: { accept: 'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8' } })
   if (packument.name !== name) throw new Error('npm 注册表返回的包名不符')
   const tags = Object.fromEntries(Object.entries(object(packument['dist-tags'])).filter(([, version]) => exactVersion(version))) as Record<string, string>
   const versions = Object.entries(object(packument.versions)).filter(([version]) => exactVersion(version))
     .map(([version, manifest]) => ({ version, ...(typeof object(manifest).deprecated === 'string' && { deprecated: true }) }))
-    .sort((a, b) => compareVersions(b.version, a.version)).slice(0, 100)
-  return { name, latest: tags.latest ?? versions.find(item => !item.version.includes('-'))?.version ?? versions[0]?.version, tags, versions }
-}
-
-export class MarketDownloads {
-  private readonly root: string
-
-  constructor(root: string) {
-    this.root = root
-  }
-
-  private key(name: string, version: string) {
-    if (!validName(name) || !exactVersion(version)) throw new Error('插件名称或完整版本号无效')
-    return createHash('sha256').update(`${name}@${version}`).digest('hex')
-  }
-
-  async list() {
-    const files = await readdir(this.root).catch(() => [] as string[])
-    const rows = await Promise.all(files.filter(file => /^[0-9a-f]{64}\.json$/u.test(file)).map(async file => {
-      try {
-        const record = object(JSON.parse(await readFile(join(this.root, file), 'utf8')))
-        if (!validName(record.name) || !exactVersion(record.version) || this.key(record.name, record.version) !== file.slice(0, 64)) return []
-        return [{ name: record.name, version: record.version, size: Number(record.size) || 0,
-          downloaded: typeof record.downloaded === 'string' ? record.downloaded : '' }]
-      } catch { return [] }
-    }))
-    return rows.flat()
-  }
-
-  async save(name: string, version: string, body: Buffer) {
-    const key = this.key(name, version)
-    await mkdir(this.root, { recursive: true, mode: 0o700 })
-    const integrity = `sha512-${createHash('sha512').update(body).digest('base64')}`
-    const temporary = join(this.root, `.${key}.${randomUUID()}.tgz`)
-    await writeFile(temporary, body, { mode: 0o600 })
-    await rename(temporary, join(this.root, `${key}.tgz`))
-    await writeFile(join(this.root, `${key}.json`), JSON.stringify({ name, version, integrity, size: body.byteLength, downloaded: new Date().toISOString() }), { mode: 0o600 })
-  }
-
-  async read(name: string, version: string) {
-    const key = this.key(name, version)
-    const record = await readFile(join(this.root, `${key}.json`), 'utf8').then(text => object(JSON.parse(text)), () => undefined)
-    if (!record) return undefined
-    const body = await readFile(join(this.root, `${key}.tgz`)).catch(() => undefined)
-    const expected = typeof record.integrity === 'string' && validTarballIntegrity(record.integrity) ? Buffer.from(record.integrity.slice(7), 'base64') : undefined
-    if (!body || !expected || !timingSafeEqual(createHash('sha512').update(body).digest(), expected)) {
-      await this.remove(name, version)
-      return undefined
-    }
-    return body
-  }
-
-  async remove(name: string, version: string) {
-    const key = this.key(name, version)
-    await Promise.all(['tgz', 'json'].map(extension => rm(join(this.root, `${key}.${extension}`), { force: true })))
-  }
-}
-
-/** Removes every staged copy of one market package after it has been unregistered. */
-export async function removeStagedPackages(dataDir: string, name: string) {
-  const root = join(dataDir, 'plugins', 'market')
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => [])
-  let removed = 0
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !/^[0-9a-f]{64}$/u.test(entry.name)) continue
-    const manifest = await readFile(join(root, entry.name, 'package.json'), 'utf8').then(text => object(JSON.parse(text)), () => ({} as JsonRecord))
-    if (manifest.name !== name) continue
-    await rm(join(root, entry.name), { recursive: true, force: true })
-    removed++
-  }
-  return removed
-}
-
-type PendingApply = 'idle-switch' | 'auto-restart' | 'restart'
-type PluginSummary = { id: string; name: string; label?: string; sourceManaged?: boolean; packageName: string; version?: string; pendingVersion?: string;
-  pendingApply?: PendingApply;
-  description: string; enabled: boolean; canUninstall?: boolean; marketInstalled?: boolean; required: boolean; status: string }
-import { describeRequirement, type MarketRequirement } from './requirements.ts'
-export { describeRequirement, type MarketRequirement }
-type PluginManager = { compatibility?(manifest: unknown): MarketRequirement[]; runtime?(): { version: string; onlineUpdates: boolean }
-  restartForUpdates?(): unknown; holdUpdates?(): () => void; install: Register; uninstall(id: string): Promise<void>; list(): PluginSummary[]; builtinId(name: string): string | undefined;
-  useVersion(id: string, version: string, archive?: string, packageName?: string): Promise<unknown>; resetVersion(id: string): unknown;
-  resetMarketVersion(name: string): unknown; retainOptionalBundle(): Promise<unknown> }
-type OperationKind = 'download' | 'install' | 'update' | 'uninstall' | 'rollback' | 'remove-download'
-type Operation = { id: string; name: string; kind: OperationKind; version?: string; state: 'running' | 'success' | 'error'
-  steps: { time: string; text: string }[]; progress?: number; message?: string; started: string; finished?: string }
-
-const operationLabels: Record<OperationKind, string> = {
-  download: '下载', install: '安装', update: '更新', uninstall: '卸载', rollback: '回退', 'remove-download': '删除下载',
+    .sort((a, b) => compareVersions(b.version, a.version))
+  const result = publishedVersions(name, tags, versions)
+  // Keep latest visible even when many higher versions were published on another channel.
+  const recent = versions.slice(0, 100)
+  const latest = versions.find(item => item.version === result.latest)
+  if (latest && !recent.includes(latest)) recent.push(latest)
+  return { ...result, versions: recent }
 }
 
 export const marketUpgradesService = 'mas.market.upgrades'
-export type MarketUpgradeResult = {
-  updated: number
-  skipped: number
-  /** Only versions that wait for a manual restart. */
-  restartRequired: boolean
-  /** Versions that switch after running tasks finish. */
-  deferred?: boolean
-  /** Versions the host applies by restarting once idle. */
-  autoRestart?: boolean
-  failures: { name: string; reason: string }[]
-  /** Versions not attempted because the host must be updated first. */
-  blocked?: { name: string; version: string; requirements: MarketRequirement[] }[]
-}
-export interface MarketUpgrades {
-  upgradeAll(): Promise<MarketUpgradeResult>
-}
 
 export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'publish'>): Feature {
   const { dataDir } = runtime
   return {
-    id: 'market', name: '插件市场', description: '搜索、下载、安装和更新公共 npm 上的 AUTO-MASC 插件',
+    id: 'market', name: '插件市场', description: '通过 npm 预检和管理 Runtime 与插件版本',
     component: { Config: marketConfig, inject: ['mas.ui', 'mas.plugins'], provide: [marketUpgradesService], apply(ctx: Context, config: MarketConfig) {
       const ui = ctx.get('mas.ui') as UiRegistry
       const manager = ctx.get('mas.plugins') as PluginManager
-      const downloads = new MarketDownloads(join(dataDir, 'plugins', 'market-downloads'))
       const lifecycle = new AbortController()
       const proxy = config.search.proxyAgent.trim() ? proxyFetch(normalizeProxy(config.search.proxyAgent.trim())) : undefined
       const searchRequest = proxy?.request ?? fetch
@@ -498,104 +346,19 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         proxy?.close()
       })
 
-      let resolved: Promise<{ registry: string; source: string }> | undefined
-      const registry = () => resolved ??= (async () => {
+      async function registry() {
         const configured = config.registry.endpoint
         if (configured !== automaticEndpoint) return { registry: configured, source: '插件配置' }
-        const found = await npmConfigRegistry()
-        return { registry: found.registry, source: `npm config · ${found.source}` }
-      })().catch(error => {
-        resolved = undefined
-        throw error
-      })
+        const source = manager.environment().registry
+        if (source) return { registry: normalizeNpmRegistry(source), source: '运行环境' }
+        return { registry: publicNpmRegistry, source: '默认' }
+      }
       const sources = marketCatalogSources(config.search.endpoint)
       const catalog = sources.length ? createCatalogCache<Map<string, CatalogEntry>>(sources, join(dataDir, 'plugins', 'market-catalog'), config.search.timeout,
         lifecycle.signal, (url, timeout, lastCatalog) => fetchCatalog(url, searchRequest, {
           timeout, signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(timeout)]),
         }, config.search.endpoint === automaticEndpoint, async () => (await registry()).registry, config.registry.timeout, lastCatalog),
         bytes => parseCatalog(bytes, config.search.endpoint === automaticEndpoint)) : undefined
-
-      // Hosts hold staged versions while the market works, so the market never switches or restarts under its own request.
-      const holds = new Set<() => void>()
-      function hold() {
-        const release = manager.holdUpdates?.() ?? (() => {})
-        let held = true
-        const done = () => {
-          if (!held) return
-          held = false
-          holds.delete(done)
-          release()
-        }
-        holds.add(done)
-        return done
-      }
-      ctx.effect(() => () => { for (const done of [...holds]) done() })
-      const operations = new Map<string, Operation>()
-      const history: Operation[] = []
-      const busy = (name: string) => [...operations.values()].some(operation => operation.name === name && operation.state === 'running')
-      async function track<T>(name: string, kind: OperationKind, version: string | undefined, work: (step: (text: string) => void, progress: Progress) => Promise<T>) {
-        if (busy(name)) throw new Error(`${name} 正在执行其他操作，请等待完成`)
-        const operation: Operation = { id: randomUUID(), name, kind, version, state: 'running', steps: [], started: new Date().toISOString() }
-        operations.set(operation.id, operation)
-        history.unshift(operation)
-        history.splice(30)
-        const step = (text: string) => { operation.steps.push({ time: new Date().toISOString(), text }); operation.progress = undefined }
-        let lastPercent = -1
-        const progress: Progress = event => {
-          if (event.phase === 'manifest') step('读取版本清单')
-          else if (event.phase === 'verify') step('校验 SHA-512 完整性摘要')
-          else if (event.received === 0) step('下载插件归档')
-          else if (event.total) {
-            const percent = Math.min(100, Math.round(event.received! / event.total * 100))
-            if (percent !== lastPercent) operation.progress = lastPercent = percent
-          }
-        }
-        step(`开始${operationLabels[kind]} ${name}${version ? `@${version}` : ''}`)
-        const release = hold()
-        try {
-          const result = await work(step, progress)
-          operation.state = 'success'
-          operation.message = typeof object(result).message === 'string' ? object(result).message as string : `${operationLabels[kind]}完成`
-          step(operation.message)
-          return result
-        } catch (error) {
-          operation.state = 'error'
-          operation.message = error instanceof Error ? error.message : String(error)
-          step(`失败：${operation.message}`)
-          throw error
-        } finally {
-          operation.finished = new Date().toISOString()
-          operation.progress = undefined
-          operations.delete(operation.id)
-          release()
-          runtime.publish()
-        }
-      }
-
-      // Hosts without pendingApply only apply staged versions on restart.
-      const pendingMode = (plugin: PluginSummary): PendingApply | undefined => plugin.pendingVersion ? plugin.pendingApply ?? 'restart' : undefined
-      function applied(name: string, switched: string) {
-        const builtin = manager.builtinId(name)
-        const plugin = manager.list().find(current => builtin ? current.id === builtin : current.packageName === name)
-        switch (plugin && pendingMode(plugin)) {
-          case 'idle-switch': return { restartRequired: false, deferred: true, message: '已暂存，任务结束后自动切换到新版本' }
-          case 'auto-restart': return { restartRequired: false, autoRestart: true, message: '已暂存，空闲时自动重启以应用新版本' }
-          case 'restart': return { restartRequired: true, message: '已暂存，重启后应用新版本' }
-          default: return { restartRequired: false, message: switched }
-        }
-      }
-      const installedPlugins = () => manager.list().flatMap(plugin => {
-        const builtin = manager.builtinId(plugin.packageName)
-        if (builtin && builtin !== plugin.id) return []
-        if (!builtin && !(plugin.canUninstall && discoverableName(plugin.packageName))) return []
-        return [{ id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
-          pendingVersion: plugin.pendingVersion, pendingApply: pendingMode(plugin), description: plugin.description, enabled: plugin.enabled, status: plugin.status,
-          sourceManaged: plugin.sourceManaged, builtin: !!builtin, required: plugin.required, canUninstall: !builtin && !!plugin.canUninstall }]
-      })
-      const installedFor = (name: string) => {
-        const builtin = manager.builtinId(name)
-        return installedPlugins().find(plugin => builtin ? plugin.id === builtin : plugin.name === name)
-      }
 
       const searches = new Map<string, { until: number; items: Promise<MarketItem[]> }>()
       async function search(term: string) {
@@ -621,237 +384,53 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         return items
       }
 
-      const nameOf = (value: unknown) => {
-        const name = typeof value === 'string' ? value.trim() : ''
-        if (!validName(name)) throw new Error('请输入有效的 npm 包名')
-        return name
-      }
-      const confirmed = (value: Record<string, unknown>) => {
-        if (value.confirmed !== true) throw new Error('请先确认此操作')
-      }
-      async function versionsFor(name: string, manual = false): Promise<MarketVersions> {
-        if (catalog) {
-          const entries = manual ? await catalog.read().catch(() => undefined) : await catalog.read()
-          const history = entries?.get(name)?.history
-          if (history) return history
-        }
-        return packageVersions(name, fetch, { registry: (await registry()).registry, timeout: config.registry.timeout })
-      }
+      const versions = async (name: string) => packageVersions(name, fetch, {
+        registry: (await registry()).registry, timeout: config.registry.timeout, signal: lifecycle.signal,
+      })
+      const market = createEnvironmentMarket(manager, registry, versions, lifecycle.signal)
+      ctx.provide(marketUpgradesService, { previewAll: market.previewAll })
 
-      async function versionOf(name: string, value: unknown) {
-        const version = typeof value === 'string' ? value.trim() : ''
-        if (version) {
-          if (!exactVersion(version)) throw new Error('请输入完整的 SemVer 版本，例如 1.2.3')
-          return version
-        }
-        const versions = await versionsFor(name)
-        const selected = versions.recommended === undefined ? versions.latest : versions.recommended
-        if (!selected) throw new Error('该插件没有推荐版本，请手动指定完整版本号')
-        return selected
+      // Installing code needs an administrator, which is what the default level asks for; the handlers check once more.
+      function authorize(actor: { role: string } | undefined, confirmed: unknown) {
+        if (actor?.role !== 'admin') throw new Error('仅管理员可更改运行环境')
+        if (confirmed !== true) throw new Error('请先确认此操作')
       }
-      async function archive(name: string, version: string, step: (text: string) => void, progress: Progress) {
-        const cached = await downloads.read(name, version)
-        if (cached) {
-          step('使用已下载并校验过的归档')
-          return cached
-        }
-        const { registry: source } = await registry()
-        step(`从 ${new URL(source).host} 获取插件`)
-        return fetchPluginTarball(name, version, fetch, { registry: source, timeout: config.registry.timeout, progress, signal: lifecycle.signal })
-      }
-      async function install(name: string, version: string, step: (text: string) => void, progress: Progress) {
-        const requirements = await requirementsOf(name, version)
-        if (requirements.length) throw new Error(`需要先更新 Runtime：${requirements.map(describeRequirement).join('；')}`)
-        const body = await archive(name, version, step, progress)
-        const builtin = manager.builtinId(name)
-        step(builtin ? '暂存官方插件版本' : '验证归档并登记插件')
-        if (builtin) {
-          const result = object(await manager.useVersion(builtin, version, body.toString('base64'), name))
-          return { ...result, ...applied(name, '已切换版本') }
-        }
-        const updating = installedFor(name)?.version
-        const installed = await installMarketPlugin(dataDir, name, version, (label, source) => manager.install(label, source), fetch,
-          { archive: body, signal: lifecycle.signal })
-        return updating ? { name, version, source: installed.source, ...applied(name, '已切换版本') } : installed
-      }
-
-      function marketManaged(plugin: PluginSummary) {
-        const name = plugin.packageName
-        const builtin = manager.builtinId(name)
-        return !plugin.sourceManaged && validName(name) && (builtin ? builtin === plugin.id : !!plugin.marketInstalled)
-      }
-
-      async function latestStable(name: string) {
-        return stableVersion(await packageVersions(name, fetch, {
-          registry: (await registry()).registry, timeout: config.registry.timeout, signal: lifecycle.signal,
-        }))
-      }
-
-      type VersionCheck = { latest?: string; updateError?: string }
-      const versionChecks = new Map<string, { until: number; result: Promise<VersionCheck> }>()
-      function checkVersion(name: string, refresh: boolean, history?: MarketVersions) {
-        const cached = versionChecks.get(name)
-        if (cached && (cached.until === Infinity || !refresh && cached.until > Date.now())) return cached.result
-        if (!refresh && history) return { latest: stableVersion(history) }
-        const check = {
-          until: Infinity,
-          result: latestStable(name).then<VersionCheck, VersionCheck>(latest => ({ latest }), cause => ({
-            updateError: cause instanceof Error ? cause.message : String(cause),
-          })).finally(() => { check.until = Date.now() + 60_000 }),
-        }
-        versionChecks.set(name, check)
-        return check.result
-      }
-
-      // Version manifests never change, so their requirements are cached for the process lifetime.
-      const requirementChecks = new Map<string, Promise<MarketRequirement[]>>()
-      function requirementsOf(name: string, version: string): Promise<MarketRequirement[]> {
-        if (!manager.compatibility) return Promise.resolve([])
-        const key = `${name}@${version}`
-        let check = requirementChecks.get(key)
-        if (!check) {
-          check = (async () => manager.compatibility!(await npmVersionManifest((await registry()).registry, name, version, fetch,
-            { timeout: config.registry.timeout, signal: lifecycle.signal })))()
-          check.catch(() => requirementChecks.delete(key))
-          requirementChecks.set(key, check)
-        }
-        // An unreadable manifest does not block; the install reports the real problem.
-        return check.catch(() => [])
-      }
-
-      async function upgradeInstalled(choices?: Map<string, string>): Promise<MarketUpgradeResult> {
-        const result: MarketUpgradeResult = { updated: 0, skipped: 0, restartRequired: false, failures: [], blocked: [] }
-        const candidates = new Map(manager.list()
-          .filter(plugin => (!choices || choices.has(plugin.id)) && marketManaged(plugin) && exactVersion(plugin.version))
-          .map(plugin => [plugin.packageName, plugin] as const))
-        if (choices) result.skipped = choices.size - candidates.size
-        for (const [name, plugin] of candidates) {
-          lifecycle.signal.throwIfAborted()
-          try {
-            const target = choices?.get(plugin.id)
-            await track(name, 'update', target, async (step, progress) => {
-              const version = target ?? await latestStable(name)
-              const activePlugin = manager.list().find(current => current.id === plugin.id && current.packageName === name)
-              if (!activePlugin || !marketManaged(activePlugin) || !exactVersion(activePlugin.version)) {
-                result.skipped++
-                return { message: '插件已无法通过市场更新' }
-              }
-              const current = [activePlugin.version, activePlugin.pendingVersion].filter(exactVersion)
-              if (!version || current.some(active => compareVersions(version, active) <= 0)) {
-                result.skipped++
-                return { message: '没有较新的稳定版本' }
-              }
-              const requirements = await requirementsOf(name, version)
-              if (requirements.length) {
-                result.blocked!.push({ name, version, requirements })
-                return { message: '需要先更新 Runtime' }
-              }
-              step(`${activePlugin.pendingVersion ?? activePlugin.version} → ${version}`)
-              const installed = await install(name, version, step, progress)
-              result.updated++
-              result.restartRequired ||= object(installed).restartRequired === true
-              result.autoRestart ||= object(installed).autoRestart === true
-              result.deferred ||= object(installed).deferred === true
-              return installed
-            })
-          } catch (error) {
-            lifecycle.signal.throwIfAborted()
-            result.failures.push({ name, reason: error instanceof Error ? error.message : String(error) })
-          }
-        }
-        return result
-      }
-
-      let batch: Promise<MarketUpgradeResult> | undefined
-      function runBatch(choices?: Map<string, string>) {
-        if (batch) throw new Error('批量更新正在进行')
-        const release = hold()
-        return batch = upgradeInstalled(choices).finally(() => {
-          batch = undefined
-          release()
-        })
-      }
-      const upgrades: MarketUpgrades = {
-        upgradeAll: () => runBatch(),
-      }
-      ctx.provide(marketUpgradesService, upgrades)
-
       ui.scope(ctx, {
-        id: 'market-dependencies', path: '/market/dependencies', parent: '/market', title: '依赖管理', icon: 'market',
+        id: 'market-dependencies', path: '/market/dependencies', parent: '/market', title: '环境与依赖', icon: 'market',
         view: 'builtin:market-dependencies', links: [{ label: '插件市场', href: '/market' }], components: [],
       }, {
-        'market.dependencies': async input => {
-          const installed = manager.list()
-          const refresh = input.refresh === true
-          const targets = [...new Set(installed.filter(plugin => marketManaged(plugin) && exactVersion(plugin.version))
-            .map(plugin => plugin.packageName))]
-          const needsCatalog = !refresh && targets.some(name => (versionChecks.get(name)?.until ?? 0) <= Date.now())
-          const index = needsCatalog ? await catalog?.read().catch(() => undefined) : undefined
-          const checks = new Map<string, VersionCheck>()
-          for (let offset = 0; offset < targets.length; offset += manifestConcurrency) {
-            lifecycle.signal.throwIfAborted()
-            await Promise.all(targets.slice(offset, offset + manifestConcurrency).map(async name => {
-              checks.set(name, await checkVersion(name, refresh, index?.get(name)?.history))
-            }))
-          }
-          const rows = installed.map(plugin => {
-            const managed = marketManaged(plugin)
-            const { latest, updateError } = managed ? checks.get(plugin.packageName) ?? {} : {}
-            const current = [plugin.version, plugin.pendingVersion].filter(exactVersion)
-            const update = latest && current.length && current.every(active => compareVersions(latest, active) > 0) ? latest : undefined
-            return { id: plugin.id, name: plugin.packageName, title: plugin.label || plugin.name, version: plugin.version,
-              status: plugin.status, pending: plugin.pendingVersion, pendingApply: pendingMode(plugin), source: !!plugin.sourceManaged, managed, latest, update, updateError,
-              requirements: [] as MarketRequirement[] }
-          })
-          const updates = rows.filter(row => row.managed && row.update)
-          for (let offset = 0; offset < updates.length; offset += manifestConcurrency) {
-            lifecycle.signal.throwIfAborted()
-            await Promise.all(updates.slice(offset, offset + manifestConcurrency).map(async row => { row.requirements = await requirementsOf(row.name, row.update!) }))
-          }
-          return { plugins: rows, runtime: manager.runtime?.() }
-        },
+        'market.dependencies': input => market.dependencies(input.refresh === true, input.localOnly === true),
       }, {
-        'market.update-selected': async input => {
-          confirmed(input)
-          if (!Array.isArray(input.plugins) || !input.plugins.length) throw new Error('请选择要更新的插件')
-          const choices = new Map<string, string>()
-          for (const row of input.plugins) {
-            const { id, version } = object(row)
-            if (typeof id !== 'string' || !exactVersion(version) || choices.has(id)) throw new Error('选择的插件或版本无效')
-            choices.set(id, version)
-          }
-          return runBatch(choices)
+        'market.preview': (input, actor) => {
+          if (actor?.role !== 'admin') throw new Error('仅管理员可预检运行环境')
+          return market.preview(input.changes)
         },
-        'market.restart': input => {
-          confirmed(input)
-          if (operations.size || batch) throw new Error('请等待市场操作完成')
-          if (!manager.restartForUpdates) throw new Error('请通过运行本服务的宿主重启')
-          return manager.restartForUpdates()
+        'market.apply': (input, actor) => {
+          authorize(actor, input.confirmed)
+          return market.apply(input.id)
+        },
+        'market.pin': (input, actor) => {
+          authorize(actor, input.confirmed)
+          return market.pin(input.name, input.pinned)
+        },
+        'market.rollback-environment': (input, actor) => {
+          authorize(actor, input.confirmed)
+          return market.rollback()
         },
       })
 
       ui.scope(ctx, {
         id: 'market', path: '/market', title: '插件市场', icon: 'market', view: 'builtin:market',
-        description: '浏览、下载、安装和更新 AUTO-MASC 插件',
-        links: [{ label: '依赖管理', href: '/market/dependencies' }, { label: '插件配置', href: '/plugins' }],
-        components: [
-          { type: 'form', title: '从文件更换内置插件', action: 'market.install-local', result: true, fields: [
-            { key: 'name', label: '完整 npm 包名', required: true }, { key: 'version', label: '完整版本号', required: true },
-            { key: 'archive', label: '插件归档', kind: 'archive', required: true },
-            { key: 'confirmed', label: '信任此归档并选择该版本', kind: 'boolean' },
-          ] },
-          { type: 'form', title: '为精简发行保留随包插件', action: 'market.retain-bundle', result: true,
-            fields: [{ key: 'confirmed', label: '将兼容发行附带的可选插件复制到当前数据目录', kind: 'boolean' }] },
-        ],
+        description: '浏览、安装和更新 AUTO-MASC 插件',
+        links: [{ label: '环境与依赖', href: '/market/dependencies' }, { label: '插件配置', href: '/plugins' }],
+        components: [],
       }, {
-        'market.state': async () => {
-          const [source, downloaded] = await Promise.all([
-            registry().catch(error => ({ registry: '', source: error instanceof Error ? error.message : String(error) })),
-            downloads.list(),
-          ])
+        'market.state': async (_input, actor) => {
+          const source = await registry().catch(error => ({ registry: '', source: error instanceof Error ? error.message : String(error) }))
+          const env = manager.environment()
           return {
-            installed: installedPlugins(), downloads: downloaded,
-            operations: history.map(operation => ({ ...operation, steps: [...operation.steps] })),
+            installed: market.installed(env).filter(row => row.name !== runtimeName),
+            admin: actor?.role === 'admin', managed: env.managed, pending: env.pending,
             settings: { registry: source.registry, registrySource: source.source, searchEndpoint: catalog?.endpoint ?? config.search.endpoint,
               proxy: !!proxy, registryTimeout: config.registry.timeout, searchTimeout: config.search.timeout },
             categories: [...marketCategories].map(([id, label]) => ({ id, label })),
@@ -861,87 +440,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           const term = typeof input.search === 'string' ? input.search.trim().slice(0, 120) : ''
           return { items: await search(term), endpoint: catalog?.endpoint ?? config.search.endpoint }
         },
-        'market.versions': input => versionsFor(nameOf(input.name), input.manual === true),
-      }, {
-        'market.download': async input => {
-          confirmed(input)
-          const name = nameOf(input.name)
-          return track(name, 'download', undefined, async (step, progress) => {
-            const version = await versionOf(name, input.version)
-            const { registry: source } = await registry()
-            step(`从 ${new URL(source).host} 获取 ${name}@${version}`)
-            const body = await fetchPluginTarball(name, version, fetch, { registry: source, timeout: config.registry.timeout, progress, signal: lifecycle.signal })
-            step('保存到本地下载目录')
-            await downloads.save(name, version, body)
-            return { name, version, message: `已下载 ${name}@${version}，可离线安装` }
-          })
-        },
-        'market.remove-download': async input => {
-          confirmed(input)
-          const name = nameOf(input.name)
-          const version = typeof input.version === 'string' ? input.version.trim() : ''
-          return track(name, 'remove-download', version, async () => {
-            await downloads.remove(name, version)
-            return { message: '已删除下载的归档' }
-          })
-        },
-        'market.install': async input => {
-          confirmed(input)
-          const name = nameOf(input.name)
-          if (installedFor(name)?.version && !manager.builtinId(name)) throw new Error('该插件已安装，请使用更新')
-          return track(name, 'install', typeof input.version === 'string' ? input.version : undefined, async (step, progress) => {
-            const version = await versionOf(name, input.version)
-            return install(name, version, step, progress)
-          })
-        },
-        'market.update': async input => {
-          confirmed(input)
-          const name = nameOf(input.name)
-          const current = installedFor(name)
-          if (!current) throw new Error('该插件尚未安装')
-          if (current.sourceManaged) throw new Error('请在插件源码仓库中更新此插件')
-          return track(name, 'update', typeof input.version === 'string' ? input.version : undefined, async (step, progress) => {
-            const version = await versionOf(name, input.version)
-            if (version === (current.pendingVersion ?? current.version)) throw new Error(`已是 ${version} 版本`)
-            step(`${current.version ?? '当前版本'} → ${version}`)
-            return install(name, version, step, progress)
-          })
-        },
-        'market.uninstall': async input => {
-          confirmed(input)
-          const name = nameOf(input.name)
-          const current = installedFor(name)
-          if (!current) throw new Error('该插件尚未安装')
-          if (!current.canUninstall) throw new Error('内置插件不能卸载，可在插件配置中停用')
-          return track(name, 'uninstall', current.version, async step => {
-            step('停用并注销插件')
-            await manager.uninstall(current.id)
-            step('清理暂存文件')
-            const removed = await removeStagedPackages(dataDir, name)
-            return { message: removed ? `已卸载，并清理 ${removed} 个暂存版本` : '已卸载' }
-          })
-        },
-        'market.rollback': async input => {
-          confirmed(input)
-          const name = nameOf(input.name)
-          return track(name, 'rollback', undefined, async () => {
-            const id = manager.builtinId(name)
-            const result = object(await (id ? manager.resetVersion(id) : manager.resetMarketVersion(name)))
-            return { ...result, ...applied(name, '版本选择已生效') }
-          })
-        },
-        'market.retain-bundle': input => {
-          confirmed(input)
-          return manager.retainOptionalBundle()
-        },
-        'market.install-local': input => {
-          if (input.confirmed !== true || typeof input.version !== 'string' || typeof input.archive !== 'string' || !input.archive) {
-            throw new Error('请选择归档和版本并确认信任')
-          }
-          const id = typeof input.name === 'string' && manager.builtinId(input.name.trim())
-          if (!id) throw new Error('请输入发行版内置插件的完整 npm 包名')
-          return manager.useVersion(id, input.version.trim(), input.archive, String(input.name).trim())
-        },
+        'market.versions': input => versions(packageName(input.name)),
       })
     } },
   }
