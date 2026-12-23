@@ -223,9 +223,11 @@ function applied() {
 </template>
 
 <style scoped>
-.dependencies { display: grid; min-width: 0; gap: 14px; }
+/* An opaque base under the whole page: the table and its notes stay readable over a theme wallpaper. */
+.dependencies { display: grid; align-content: start; min-width: 0; gap: 14px; padding: 16px 18px; border: 1px solid var(--el-border-color-lighter); border-radius: 12px;
+  background: var(--mas-surface, var(--el-bg-color)); }
 .runtime, .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.runtime { justify-content: space-between; padding: 14px 16px; border: 1px solid var(--el-border-color-lighter); border-radius: 10px; }
+.runtime { justify-content: space-between; padding: 14px 16px; border-radius: 10px; background: var(--el-fill-color-light); }
 .runtime h3 { margin: 0 0 5px; }
 .runtime p { margin: 0; color: var(--el-text-color-secondary); }
 .toolbar :deep(.el-button) { margin: 0; }
