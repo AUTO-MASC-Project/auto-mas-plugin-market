@@ -4,9 +4,10 @@ import { Box, Delete, Refresh, Search, Setting, Upload, List, Plus } from '@elem
 import { ElDialog, ElIcon } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
 import EnvironmentPlan from './EnvironmentPlan.vue'
+import ReleaseInfo from './ReleaseInfo.vue'
 import type { Installed } from '../src/lib/environment.ts'
 import { errorMessage, type Page } from '@auto-mas/plugin-sdk/web/api'
-import { compareVersions, exactVersion, officialPackage } from '../src/lib/catalog.ts'
+import { compareVersions, exactVersion, officialPackage, type ReleaseInfo as Release, type Requirements, type Review } from '../src/lib/catalog.ts'
 import { marketApi, runtimeApi } from './api.ts'
 
 type Kind = 'install' | 'update' | 'uninstall'
@@ -14,6 +15,7 @@ type Item = {
   name: string; version: string; recommended?: string | null; description: string; publisher: string; updated: string; keywords?: string[]
   author?: string; maintainers?: string[]
   links?: Record<string, string>; downloads?: number; category?: string; categoryId?: string; status?: string; statusId?: string
+  requirements?: Requirements; review?: Review
 }
 type State = {
   installed: Installed[]
@@ -53,6 +55,7 @@ const searchEndpoint = ref('')
 const stateError = ref('')
 let searchRequest: AbortController | undefined
 let versionRequest: AbortController | undefined
+let releaseRequest: AbortController | undefined
 
 const shortName = (name: string) => {
   const base = name.slice(name.lastIndexOf('/') + 1)
@@ -188,6 +191,7 @@ onScopeDispose(() => {
   headerSize?.disconnect()
   searchRequest?.abort()
   versionRequest?.abort()
+  releaseRequest?.abort()
 })
 
 const dialog = ref(false)
@@ -223,6 +227,38 @@ async function loadVersions(name: string) {
     if (versionRequest === request) versionsLoading.value = false
   }
 }
+
+// What the chosen version declares, shown before anything is downloaded.
+const release = shallowRef<Release>()
+const releaseLoading = ref(false)
+const releaseError = ref('')
+const releaseTarget = computed(() => {
+  const name = pending.value?.card.name
+  const version = versionChoice.value.trim()
+  return needsVersion.value && name && exactVersion(version) ? { name, version } : undefined
+})
+watch(() => releaseTarget.value && `${releaseTarget.value.name}@${releaseTarget.value.version}`, async () => {
+  releaseRequest?.abort()
+  release.value = undefined
+  releaseError.value = ''
+  releaseLoading.value = false
+  const target = releaseTarget.value
+  if (!target) return
+  const request = new AbortController()
+  releaseRequest = request
+  releaseLoading.value = true
+  try {
+    const result = await query('market.release', target, request.signal) as Release
+    if (!request.signal.aborted) release.value = result
+  } catch (cause) {
+    if (!request.signal.aborted) releaseError.value = errorMessage(cause)
+  } finally {
+    if (releaseRequest === request) releaseLoading.value = false
+  }
+})
+
+const requirementText = ({ node, os, cpu }: Requirements) =>
+  [node && `Node.js ${node}`, os?.join('、'), cpu?.join('、')].filter(Boolean).join(' · ')
 
 function open(kind: Kind, card: Card) {
   pending.value = { kind, card }
@@ -351,6 +387,8 @@ function closeDialog() {
               <el-tag v-if="card.status" size="small" :type="statusTypes[card.statusId ?? 'other']" effect="light">{{ card.status }}</el-tag>
               <el-tag v-if="card.category" size="small" type="info" effect="plain">{{ card.category }}</el-tag>
               <el-tag v-if="officialPackage(card.name)" size="small" type="success" effect="dark" title="由 AUTO-MASC 组织发布">官方</el-tag>
+              <el-tag v-else-if="card.review" size="small" type="success" effect="plain"
+                :title="`插件目录审核过 v${card.review.version}`">{{ card.review.version === card.version ? '已审核' : `已审核 v${card.review.version}` }}</el-tag>
             </div>
 
             <p class="market-description">{{ card.description || '作者没有提供简介。' }}</p>
@@ -363,11 +401,14 @@ function closeDialog() {
               <div v-if="card.installed"><dt>状态</dt><dd>{{ card.installed.status }}</dd></div>
             </dl>
 
-            <details v-if="card.publisher || card.links?.repository || (card.author && card.maintainers?.length)" class="market-details">
+            <details v-if="card.publisher || card.links?.repository || card.requirements || (card.author && card.maintainers?.length)" class="market-details">
               <summary>插件详情</summary>
               <dl class="market-meta">
                 <div v-if="card.maintainers?.length"><dt>维护者</dt><dd>{{ card.maintainers.join('、') }}</dd></div>
                 <div v-if="card.publisher"><dt>{{ /^github actions$/i.test(card.publisher) ? '发布方式' : '发布账号' }}</dt><dd>{{ card.publisher }}</dd></div>
+                <div v-if="card.requirements && requirementText(card.requirements)"><dt>运行要求</dt><dd>{{ requirementText(card.requirements) }}</dd></div>
+                <div v-if="card.requirements?.required"><dt>必需服务</dt><dd>{{ card.requirements.required.join('、') }}</dd></div>
+                <div v-if="card.requirements?.optional"><dt>可选服务</dt><dd>{{ card.requirements.optional.join('、') }}</dd></div>
                 <div v-if="card.links?.repository"><a class="market-link" :href="card.links.repository" target="_blank" rel="noopener noreferrer">源码仓库 ↗</a></div>
               </dl>
             </details>
@@ -412,6 +453,8 @@ function closeDialog() {
             </el-select>
             <p v-if="versionsError" class="market-error">无法读取版本列表：{{ versionsError }}。仍可手动输入版本号。</p>
           </div>
+          <ReleaseInfo v-if="releaseTarget" :release="release" :loading="releaseLoading" :error="releaseError"
+            :version="releaseTarget.version" :official="officialPackage(releaseTarget.name)" />
           <el-alert v-if="pending.kind === 'install'" title="插件将在后端账户权限下运行，请只安装你信任的插件。"
             type="warning" :closable="false" show-icon />
           <el-alert v-if="pending.kind === 'uninstall'" title="卸载后，依赖该插件的任务可能无法执行。"
@@ -421,7 +464,7 @@ function closeDialog() {
       <template #footer>
         <el-button @click="closeDialog">取消</el-button>
         <el-button type="primary" :disabled="!canEdit || !pending?.card.name || (manual && manualName.trim() !== pending.card.name)
-          || (needsVersion && (versionsLoading || !versionChoice.trim()))" @click="preview">预检变更</el-button>
+          || (needsVersion && (versionsLoading || releaseLoading || !versionChoice.trim()))" @click="preview">预检变更</el-button>
       </template>
     </ElDialog>
 

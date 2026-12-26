@@ -6,8 +6,8 @@ import { Readable } from 'node:stream'
 import type { Context } from 'cordis'
 import { pluginPackagePrefix } from '@auto-mas/plugin-sdk/server/builtin-sources'
 import { catalogByteLimit, createCatalogCache, marketCatalogSources } from './market-catalog.ts'
-import { candidateOf, compareVersions, describeMarketPackage, exactVersion, httpsLinks, marketCategories, object, packagePeople,
-  parseCatalogData, publishedVersions, searchCatalog, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type SearchCandidate } from './catalog.ts'
+import { candidateOf, compareVersions, declaredLevels, describeMarketPackage, exactVersion, httpsLinks, marketCategories, object, packagePeople, packageRequirements,
+  parseCatalogData, publishedVersions, searchCatalog, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type ReleaseInfo, type SearchCandidate } from './catalog.ts'
 export { compareVersions, describeMarketPackage, exactVersion, marketCategories, marketStatuses, type MarketItem } from './catalog.ts'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { Schema } from '@auto-mas/plugin-sdk/server/schema'
@@ -387,6 +387,15 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
       const versions = async (name: string) => packageVersions(name, fetch, {
         registry: (await registry()).registry, timeout: config.registry.timeout, signal: lifecycle.signal,
       })
+      // Reads the exact version to be installed. The catalog only describes the current release.
+      async function release(name: string, version: unknown): Promise<ReleaseInfo> {
+        if (!exactVersion(version)) throw new Error('请输入完整的版本号')
+        const [manifest, listed] = await Promise.all([
+          npmVersionManifest((await registry()).registry, name, version, fetch, { timeout: config.registry.timeout, signal: lifecycle.signal }),
+          catalog?.read().catch(() => undefined),
+        ])
+        return { requirements: packageRequirements(manifest), levels: declaredLevels(manifest), review: listed?.get(name)?.item.review }
+      }
       const market = createEnvironmentMarket(manager, registry, versions, lifecycle.signal)
       ctx.provide(marketUpgradesService, { previewAll: market.previewAll })
 
@@ -441,6 +450,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           return { items: await search(term), endpoint: catalog?.endpoint ?? config.search.endpoint }
         },
         'market.versions': input => versions(packageName(input.name)),
+        'market.release': input => release(packageName(input.name), input.version),
       })
     } },
   }
