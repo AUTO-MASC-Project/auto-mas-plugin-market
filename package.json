@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS market Cordis component",
+  "description": "MASzuran market Cordis component",
   "mas": {
     "hidden": false,
     "category": "core",

@@ -6,7 +6,7 @@ import { marketApi, type MarketApi } from './api.ts'
 import MarketPage from './MarketPage.vue'
 import './standalone.css'
 
-/** Browses a static catalog with the same page the Runtime market uses. Installing happens in MASC. */
+/** Browses a static catalog with the same page the Runtime market uses. Installing happens in MASzuran. */
 export async function mountCatalog(element: HTMLElement, options: { catalogUrl: string | URL }) {
   const source = new URL(options.catalogUrl, window.location.href)
   const response = await fetch(source, { cache: 'no-cache' })
@@ -34,7 +34,7 @@ export async function mountCatalog(element: HTMLElement, options: { catalogUrl: 
         default: throw new Error('网页目录不支持此操作')
       }
     },
-    async act() { throw new Error('请在 MASC 的插件市场中安装或更新插件') },
+    async act() { throw new Error('请在 MASzuran 的插件市场中安装或更新插件') },
   }
   const page = { id: 'market', path: '/', title: '插件市场', view: 'builtin:market', components: [] } as unknown as Page
   const app = createApp({ render: () => h(MarketPage, { page, refresh: 0, onNavigate: (href: string) => window.open(href, '_blank', 'noopener') }) })

@@ -23,7 +23,7 @@ type State = {
   managed?: boolean
   pending?: boolean
   settings: { registry: string; registrySource: string; searchEndpoint: string; proxy: boolean; registryTimeout: number; searchTimeout: number
-    /** A static catalog page: browsing only, installs happen in MASC. */
+    /** A static catalog page: browsing only, installs happen in MASzuran. */
     catalogOnly?: boolean; catalogUpdated?: string }
   categories: { id: string; label: string }[]
 }
@@ -328,7 +328,7 @@ function closeDialog() {
       </div>
 
       <div v-if="state && catalogOnly" class="market-sources" aria-label="插件源">
-        <span title="在 MASC 插件市场的搜索地址中填写此地址">源地址 <b>{{ searchEndpoint || state.settings.searchEndpoint }}</b></span>
+        <span title="在 MASzuran 插件市场的搜索地址中填写此地址">源地址 <b>{{ searchEndpoint || state.settings.searchEndpoint }}</b></span>
         <span v-if="state.settings.catalogUpdated">内容更新 {{ formatDate(state.settings.catalogUpdated) }}</span>
         <span v-if="copied" role="status">{{ copied }}</span>
       </div>
@@ -386,7 +386,7 @@ function closeDialog() {
               <el-tag v-if="card.updatable" size="small" type="primary">可更新</el-tag>
               <el-tag v-if="card.status" size="small" :type="statusTypes[card.statusId ?? 'other']" effect="light">{{ card.status }}</el-tag>
               <el-tag v-if="card.category" size="small" type="info" effect="plain">{{ card.category }}</el-tag>
-              <el-tag v-if="officialPackage(card.name)" size="small" type="success" effect="dark" title="由 AUTO-MASC 组织发布">官方</el-tag>
+              <el-tag v-if="officialPackage(card.name)" size="small" type="success" effect="dark" title="由 MASzuran 官方发布">官方</el-tag>
               <el-tag v-else-if="card.review" size="small" type="success" effect="plain"
                 :title="`插件目录审核过 v${card.review.version}`">{{ card.review.version === card.version ? '已审核' : `已审核 v${card.review.version}` }}</el-tag>
             </div>
