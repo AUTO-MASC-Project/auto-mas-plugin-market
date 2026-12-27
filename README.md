@@ -1,6 +1,6 @@
 # @auto-mas/auto-mas-plugin-market
 
-从[官方插件目录](https://auto-mas-project.github.io/AUTO-MAS-Corids-Plugin-Center/index.json)浏览插件。管理员可以在托管 npm 环境中安装、更新和卸载插件。开发工作区继续在所属源码仓库中管理依赖。
+从[官方插件目录](https://auto-masc-project.github.io/AUTO-MASC-Plugin-Center/index.json)浏览插件。管理员可以在托管 npm 环境中安装、更新和卸载插件。开发工作区继续在所属源码仓库中管理依赖。
 
 ## 安装前查看
 
