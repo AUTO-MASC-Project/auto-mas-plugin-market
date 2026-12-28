@@ -25,6 +25,8 @@ const target = (row: Dependency) => Object.hasOwn(edits.value, row.name) ? edits
 const eligible = computed(() => rows.value.filter(row => editable(row) && target(row) !== undefined))
 const choices = computed(() => eligible.value.filter(row => selected.value.includes(row.name)))
 const updates = computed(() => rows.value.filter(row => editable(row) && row.update))
+// 「预检全部推荐更新」还要带上标记卸载和指定了版本的包。
+const recommended = computed(() => rows.value.filter(row => editable(row) && (row.update || Object.hasOwn(edits.value, row.name))))
 const unresolved = computed(() => rows.value.filter(row => row.updateError).length)
 const picker = ref(false)
 const editing = shallowRef<Dependency>()
@@ -106,10 +108,10 @@ function undo(row: Dependency) {
   selected.value = selected.value.filter(name => name !== row.name)
 }
 
-function preview(items: Dependency[], latest = false) {
+function preview(items: Dependency[]) {
   if (busy.value || !items.length) return
   const changes = Object.fromEntries(items.map(row => [
-    row.name, latest || !Object.hasOwn(edits.value, row.name) ? 'latest' : edits.value[row.name],
+    row.name, Object.hasOwn(edits.value, row.name) ? edits.value[row.name] : 'latest',
   ]))
   void plan.value?.preview(changes)
 }
@@ -160,7 +162,7 @@ function applied() {
       :closable="false" show-icon />
     <div class="toolbar">
       <el-button type="primary" :disabled="busy || !choices.length" @click="preview(choices)">预检所选变更（{{ choices.length }}）</el-button>
-      <el-button :disabled="busy || !updates.length" @click="preview(updates, true)">预检全部推荐更新（{{ updates.length }}）</el-button>
+      <el-button :disabled="busy || !updates.length" @click="preview(recommended)">预检全部推荐更新（{{ updates.length }}）</el-button>
       <el-button :loading="loading || checking" :disabled="saving" @click="refresh(true)">{{ checking ? '正在检查更新…' : '刷新版本' }}</el-button>
       <el-button v-if="Object.keys(edits).length || selected.length" text :disabled="busy" @click="edits = {}; selected = []">清空选择</el-button>
     </div>
