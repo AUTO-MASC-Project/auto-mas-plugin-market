@@ -430,7 +430,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
 
       ui.scope(ctx, {
         id: 'market', path: '/market', title: '插件市场', icon: 'market', view: 'builtin:market',
-        description: '浏览、安装和更新 MASzuran 插件',
+        description: '浏览、安装和更新 MASuzuran 插件',
         links: [{ label: '环境与依赖', href: '/market/dependencies' }, { label: '插件配置', href: '/plugins' }],
         components: [],
       }, {

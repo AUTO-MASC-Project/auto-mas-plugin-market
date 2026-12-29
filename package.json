@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "MASzuran market Cordis component",
+  "description": "MASuzuran market Cordis component",
   "mas": {
     "hidden": false,
     "category": "core",
