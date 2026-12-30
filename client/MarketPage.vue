@@ -334,7 +334,7 @@ function closeDialog() {
       <div v-else-if="state" class="market-sources" aria-label="插件源">
         <span title="插件的下载源">下载源 <b>{{ host(state.settings.registry) || '不可用' }}</b> · {{ state.settings.registrySource }}</span>
         <span title="用于搜索插件市场的网址">搜索 <b>{{ host(searchEndpoint || state.settings.searchEndpoint) || '不可用' }}</b></span>
-        <span v-if="state.settings.proxy">搜索代理已启用</span>
+        <span v-if="state.settings.proxy">经代理访问</span>
         <a href="/settings?tab=plugin-market" @click.prevent="emit('navigate', '/settings?tab=plugin-market')"><ElIcon><Setting /></ElIcon>市场设置</a>
       </div>
     </div>

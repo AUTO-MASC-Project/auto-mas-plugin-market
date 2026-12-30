@@ -1,8 +1,5 @@
 import { createEnvironmentMarket, packageName, runtimeName, type PluginManager } from './environment.ts'
-import http from 'node:http'
-import https from 'node:https'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
 import type { Context } from 'cordis'
 import { pluginPackagePrefix } from '@auto-mas/plugin-sdk/server/builtin-sources'
 import { catalogByteLimit, createCatalogCache, marketCatalogSources } from './market-catalog.ts'
@@ -10,6 +7,7 @@ import { candidateOf, compareVersions, declaredLevels, describeMarketPackage, ex
   parseCatalogData, publishedVersions, searchCatalog, validName, type CatalogEntry, type JsonRecord, type MarketItem, type MarketVersions, type ReleaseInfo, type SearchCandidate } from './catalog.ts'
 export { compareVersions, describeMarketPackage, exactVersion, marketCategories, marketStatuses, type MarketItem } from './catalog.ts'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
+import { network } from '@auto-mas/plugin-sdk/server/network'
 import { Schema } from '@auto-mas/plugin-sdk/server/schema'
 import type { UiRegistry } from '@auto-mas/plugin-sdk/server/ui'
 
@@ -19,24 +17,19 @@ const searchLimit = 30
 const manifestConcurrency = 6
 const defaultTimeout = 30_000
 const automaticEndpoint = 'auto'
-function marketEndpoint(normalize: (address: string) => string) {
-  const address = Schema.string().role('link').default(automaticEndpoint)
-  return Schema.transform(address, value => {
-    const text = value?.trim()
-    return !text || text === automaticEndpoint ? automaticEndpoint : normalize(text)
-  }, true).default(automaticEndpoint)
-}
+const searchEndpoint = Schema.transform(Schema.string().role('link').default(automaticEndpoint), value => {
+  const text = value?.trim()
+  return !text || text === automaticEndpoint ? automaticEndpoint : normalizeSearchEndpoint(text)
+}, true).default(automaticEndpoint)
 
 /** Mirrors the `registry` and `search` sections of Koishi's market configuration. */
 export const marketConfig = Schema.object({
   registry: Schema.object({
-    endpoint: marketEndpoint(normalizeNpmRegistry).description('软件包源。auto 或留空时使用运行环境选择的源，未设置时使用公共 npm 源。'),
     timeout: Schema.natural().min(1000).max(600_000).step(1000).default(defaultTimeout).description('获取插件数据的超时时间（毫秒）。'),
   }).description('插件源设置'),
   search: Schema.object({
-    endpoint: marketEndpoint(normalizeSearchEndpoint).description('插件市场搜索地址。auto 或留空时使用官方插件目录，也可填写自建 JSON 目录或 npm 搜索源。'),
+    endpoint: searchEndpoint.description('插件市场搜索地址。auto 或留空时使用官方插件目录，也可填写自建 JSON 目录或 npm 搜索源。'),
     timeout: Schema.natural().min(1000).max(600_000).step(1000).default(defaultTimeout).description('搜索插件市场的超时时间（毫秒）。'),
-    proxyAgent: Schema.string().role('link').default('').description('用于搜索插件市场的代理。'),
   }).description('搜索设置'),
 })
 export type MarketConfig = ReturnType<typeof marketConfig>
@@ -70,43 +63,6 @@ export function normalizeSearchEndpoint(value: string): string {
   }
   if (!url.pathname.endsWith('/') && !/(?:\.json|\/download(?:\/content)?)$/u.test(url.pathname)) url.pathname += '/'
   return url.href
-}
-
-export function normalizeProxy(value: string): string {
-  const url = value.length <= 2048 ? URL.parse(value) : null
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.search || url.hash || (url.pathname && url.pathname !== '/')) {
-    throw new Error('代理须为 http:// 或 https:// 地址，例如 http://127.0.0.1:7890')
-  }
-  return url.href
-}
-
-/** A `fetch` subset that routes requests through an HTTP(S) proxy with Node's built-in proxy agent. */
-export function proxyFetch(proxy: string) {
-  const proxyEnv = { HTTP_PROXY: proxy, HTTPS_PROXY: proxy }
-  const agents = { 'http:': new http.Agent({ keepAlive: true, proxyEnv }), 'https:': new https.Agent({ keepAlive: true, proxyEnv }) }
-  const request = ((input: string | URL | Request, init: RequestInit = {}) => new Promise<Response>((done, fail) => {
-    const url = new URL(input instanceof Request ? input.url : String(input))
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return fail(new TypeError('不支持的协议'))
-    const headers = Object.fromEntries(new Headers(init.headers).entries())
-    const client = url.protocol === 'https:' ? https : http
-    const outgoing = client.request(url, { agent: agents[url.protocol], headers, method: 'GET', signal: init.signal ?? undefined }, response => {
-      const status = response.statusCode ?? 502
-      if (status >= 300 && status < 400 && init.redirect === 'error') {
-        response.resume()
-        return fail(new TypeError('不允许重定向'))
-      }
-      const responseHeaders = new Headers()
-      for (const [key, value] of Object.entries(response.headers)) {
-        if (value !== undefined) responseHeaders.set(key, Array.isArray(value) ? value.join(', ') : value)
-      }
-      const empty = [204, 205, 304].includes(status)
-      if (empty) response.resume()
-      done(new Response(empty ? null : Readable.toWeb(response) as ReadableStream<Uint8Array>, { status: Math.max(200, status), headers: responseHeaders }))
-    })
-    outgoing.once('error', fail)
-    outgoing.end()
-  })) as typeof fetch
-  return { request, close() { for (const agent of Object.values(agents)) agent.destroy() } }
 }
 
 async function requestBytes(url: URL, maxBytes: number, request: typeof fetch, options: RequestOptions = {}): Promise<Buffer> {
@@ -253,7 +209,7 @@ async function fetchCatalog(url: URL, request: typeof fetch, options: RequestOpt
   return Buffer.from(JSON.stringify(resolved))
 }
 
-export async function searchMarket(search = '', request: typeof fetch = fetch, options: SearchOptions = {}): Promise<MarketItem[]> {
+export async function searchMarket(search = '', request: typeof fetch, options: SearchOptions = {}): Promise<MarketItem[]> {
   const term = search.trim().slice(0, 120)
   const query = (prefix: string) => term ? `${prefix} ${term}` : prefix
   const registry = normalizeNpmRegistry(options.registry ?? publicNpmRegistry)
@@ -311,7 +267,7 @@ export async function searchMarket(search = '', request: typeof fetch = fetch, o
 }
 
 /** Reads the published versions of one package, newest first. */
-export async function packageVersions(name: string, request: typeof fetch = fetch, options: { registry?: string; timeout?: number; signal?: AbortSignal } = {}) {
+export async function packageVersions(name: string, request: typeof fetch, options: { registry?: string; timeout?: number; signal?: AbortSignal } = {}) {
   if (!validName(name)) throw new Error('请输入有效的 npm 包名')
   const registry = normalizeNpmRegistry(options.registry ?? publicNpmRegistry)
   const packument = await requestJson(new URL(name.replace('/', '%2f'), registry), 32 * 1024 * 1024, request,
@@ -335,36 +291,25 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
   const { dataDir } = runtime
   return {
     id: 'market', name: '插件市场', description: '通过 npm 预检和管理 Runtime 与插件版本',
-    component: { Config: marketConfig, inject: ['mas.ui', 'mas.plugins'], provide: [marketUpgradesService], apply(ctx: Context, config: MarketConfig) {
+    component: { Config: marketConfig, inject: ['mas.ui', 'mas.plugins', 'mas.network'], provide: [marketUpgradesService], apply(ctx: Context, config: MarketConfig) {
       const ui = ctx.get('mas.ui') as UiRegistry
       const manager = ctx.get('mas.plugins') as PluginManager
       const lifecycle = new AbortController()
-      const proxy = config.search.proxyAgent.trim() ? proxyFetch(normalizeProxy(config.search.proxyAgent.trim())) : undefined
-      const searchRequest = proxy?.request ?? fetch
-      ctx.effect(() => () => {
-        lifecycle.abort()
-        proxy?.close()
-      })
-
-      async function registry() {
-        const configured = config.registry.endpoint
-        if (configured !== automaticEndpoint) return { registry: configured, source: '插件配置' }
-        const source = manager.environment().registry
-        if (source) return { registry: normalizeNpmRegistry(source), source: '运行环境' }
-        return { registry: publicNpmRegistry, source: '默认' }
-      }
+      const { fetch, npm, proxyFor } = network(ctx)
+      ctx.effect(() => () => lifecycle.abort())
+      const { registry } = npm
       const sources = marketCatalogSources(config.search.endpoint)
       const catalog = sources.length ? createCatalogCache<Map<string, CatalogEntry>>(sources, join(dataDir, 'plugins', 'market-catalog'), config.search.timeout,
-        lifecycle.signal, (url, timeout, lastCatalog) => fetchCatalog(url, searchRequest, {
+        lifecycle.signal, (url, timeout, lastCatalog) => fetchCatalog(url, fetch, {
           timeout, signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(timeout)]),
-        }, config.search.endpoint === automaticEndpoint, async () => (await registry()).registry, config.registry.timeout, lastCatalog),
+        }, config.search.endpoint === automaticEndpoint, async () => registry().registry, config.registry.timeout, lastCatalog),
         bytes => parseCatalog(bytes, config.search.endpoint === automaticEndpoint)) : undefined
 
       const searches = new Map<string, { until: number; items: Promise<MarketItem[]> }>()
       async function search(term: string) {
         if (catalog) return searchCatalog(await catalog.read(), term)
         const endpoint = config.search.endpoint
-        const { registry: source } = await registry()
+        const { registry: source } = registry()
         const key = JSON.stringify([term, endpoint, source])
         const now = Date.now()
         const cached = searches.get(key)
@@ -374,7 +319,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           const oldest = searches.keys().next().value
           if (oldest !== undefined) searches.delete(oldest)
         }
-        const items: Promise<MarketItem[]> = searchMarket(term, searchRequest, {
+        const items: Promise<MarketItem[]> = searchMarket(term, fetch, {
           endpoint, registry: source, timeout: config.search.timeout, registryTimeout: config.registry.timeout,
         }).catch(error => {
           if (searches.get(key)?.items === items) searches.delete(key)
@@ -384,14 +329,14 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         return items
       }
 
-      const versions = async (name: string) => packageVersions(name, fetch, {
-        registry: (await registry()).registry, timeout: config.registry.timeout, signal: lifecycle.signal,
+      const versions = (name: string) => packageVersions(name, fetch, {
+        registry: registry().registry, timeout: config.registry.timeout, signal: lifecycle.signal,
       })
       // Reads the exact version to be installed. The catalog only describes the current release.
       async function release(name: string, version: unknown): Promise<ReleaseInfo> {
         if (!exactVersion(version)) throw new Error('请输入完整的版本号')
         const [manifest, listed] = await Promise.all([
-          npmVersionManifest((await registry()).registry, name, version, fetch, { timeout: config.registry.timeout, signal: lifecycle.signal }),
+          npmVersionManifest(registry().registry, name, version, fetch, { timeout: config.registry.timeout, signal: lifecycle.signal }),
           catalog?.read().catch(() => undefined),
         ])
         return { requirements: packageRequirements(manifest), levels: declaredLevels(manifest), review: listed?.get(name)?.item.review }
@@ -433,13 +378,13 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         components: [],
       }, {
         'market.state': async (_input, actor) => {
-          const source = await registry().catch(error => ({ registry: '', source: error instanceof Error ? error.message : String(error) }))
+          const source = registry()
           const env = manager.environment()
           return {
             installed: market.installed(env).filter(row => row.name !== runtimeName),
             admin: actor?.role === 'admin', managed: env.managed, pending: env.pending,
             settings: { registry: source.registry, registrySource: source.source, searchEndpoint: catalog?.endpoint ?? config.search.endpoint,
-              proxy: !!proxy, registryTimeout: config.registry.timeout, searchTimeout: config.search.timeout },
+              proxy: !!proxyFor(source.registry), registryTimeout: config.registry.timeout, searchTimeout: config.search.timeout },
             categories: [...marketCategories].map(([id, label]) => ({ id, label })),
           }
         },

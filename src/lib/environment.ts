@@ -46,7 +46,7 @@ export function packageName(input: unknown) {
   throw new Error('请输入 Runtime 或插件的完整 npm 包名')
 }
 
-export function createEnvironmentMarket(manager: PluginManager, registry: () => Promise<{ registry: string }>,
+export function createEnvironmentMarket(manager: PluginManager, registry: () => { registry: string },
   versions: (name: string) => Promise<MarketVersions>, signal: AbortSignal) {
   function installed(env: Environment) {
     const rows = new Map<string, Installed>()
@@ -100,7 +100,7 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
       }
       changes[name] = version
     }
-    const source = await registry()
+    const source = registry()
     signal.throwIfAborted()
     return manager.previewEnvironment(changes, source.registry, options)
   }
