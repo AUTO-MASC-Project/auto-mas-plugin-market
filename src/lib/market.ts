@@ -404,10 +404,8 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         if (actor?.role !== 'admin') throw new Error('仅管理员可更改运行环境')
         if (confirmed !== true) throw new Error('请先确认此操作')
       }
-      ui.scope(ctx, {
-        id: 'market-dependencies', path: '/market/dependencies', parent: '/market', title: '环境与依赖', icon: 'market',
-        view: 'builtin:market-dependencies', links: [{ label: '插件市场', href: '/market' }], components: [],
-      }, {
+      // The console's plugin management page shows versions and updates through these.
+      ui.scope(ctx, undefined, {
         'market.dependencies': input => market.dependencies(input.refresh === true, input.localOnly === true),
       }, {
         'market.preview': (input, actor) => {
@@ -431,7 +429,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
       ui.scope(ctx, {
         id: 'market', path: '/market', title: '插件市场', icon: 'market', view: 'builtin:market',
         description: '浏览、安装和更新 MASuzuran 插件',
-        links: [{ label: '环境与依赖', href: '/market/dependencies' }, { label: '插件配置', href: '/plugins' }],
+        links: [{ label: '插件管理', href: '/plugins' }],
         components: [],
       }, {
         'market.state': async (_input, actor) => {

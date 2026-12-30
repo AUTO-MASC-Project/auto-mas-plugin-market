@@ -322,7 +322,6 @@ function closeDialog() {
         <el-button :icon="Refresh" :loading="searching" @click="loadItems(); loadState()">刷新</el-button>
         <el-button v-if="catalogOnly" type="primary" @click="copySource">复制源地址</el-button>
         <template v-else>
-          <el-button v-if="state?.admin" @click="emit('navigate', '/market/dependencies')">环境与依赖</el-button>
           <el-button :icon="Plus" :disabled="!canEdit" @click="openManual">按包名安装</el-button>
         </template>
       </div>
@@ -336,7 +335,7 @@ function closeDialog() {
         <span title="插件的下载源">下载源 <b>{{ host(state.settings.registry) || '不可用' }}</b> · {{ state.settings.registrySource }}</span>
         <span title="用于搜索插件市场的网址">搜索 <b>{{ host(searchEndpoint || state.settings.searchEndpoint) || '不可用' }}</b></span>
         <span v-if="state.settings.proxy">搜索代理已启用</span>
-        <a href="/plugins?plugin=market" @click.prevent="emit('navigate', '/plugins?plugin=market')"><ElIcon><Setting /></ElIcon>市场设置</a>
+        <a href="/settings?tab=plugin-market" @click.prevent="emit('navigate', '/settings?tab=plugin-market')"><ElIcon><Setting /></ElIcon>市场设置</a>
       </div>
     </div>
 
@@ -422,7 +421,7 @@ function closeDialog() {
                   {{ card.updatable ? '检查更新' : '切换版本' }}
                 </el-button>
                 <el-button size="small" :icon="Setting" tag="a" :href="`/plugins?plugin=${encodeURIComponent(card.installed.id)}`"
-                  @click.prevent="emit('navigate', `/plugins?plugin=${encodeURIComponent(card.installed!.id)}`)">配置</el-button>
+                  @click.prevent="emit('navigate', `/plugins?plugin=${encodeURIComponent(card.installed!.id)}`)">管理</el-button>
                 <el-button v-if="card.installed.canUninstall && !card.installed.pinned" size="small" type="danger" plain :icon="Delete" :disabled="!canEdit"
                   @click="open('uninstall', card)">卸载</el-button>
               </template>

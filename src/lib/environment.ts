@@ -6,6 +6,8 @@ export type Environment = {
   version: string
   pending?: boolean
   packages: Record<string, string>
+  /** Plugins that come with the Runtime. They can be updated on their own but not uninstalled. */
+  defaults: string[]
   pinned: string[]
   registry?: string
   previous?: boolean
@@ -35,7 +37,7 @@ export interface PluginManager {
 
 export type Installed = {
   id: string; name: string; title: string; version?: string; status: string; description: string
-  builtin: boolean; source: boolean; managed: boolean; pinned: boolean; canUninstall: boolean
+  builtin: boolean; source: boolean; managed: boolean; pinned: boolean; canPin: boolean; canUninstall: boolean
 }
 export type Dependency = Installed & { latest?: string; update?: string; updateError?: string }
 
@@ -51,12 +53,14 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     function add(name: string, plugin?: Plugin) {
       const direct = Object.hasOwn(env.packages, name)
       const source = !!plugin?.sourceManaged
-      const managed = env.managed && direct && !source
+      const standard = env.defaults.includes(name)
+      const managed = env.managed && (direct || standard) && !source
       rows.set(name, {
         id: plugin?.id ?? name, title: plugin?.label || plugin?.name || (name === runtimeName ? 'Runtime' : name),
         name, version: direct ? env.packages[name] : plugin?.version, status: plugin?.status ?? (name === runtimeName ? '运行中' : '未加载'),
         description: plugin?.description ?? '', builtin: !!manager.builtinId(name), source, managed,
-        pinned: env.pinned.includes(name), canUninstall: managed && name !== runtimeName && !plugin?.required,
+        pinned: env.pinned.includes(name), canPin: managed && direct,
+        canUninstall: managed && !standard && name !== runtimeName && !plugin?.required,
       })
     }
     for (const plugin of manager.list()) {
@@ -87,7 +91,7 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     for (const [key, version] of entries) {
       const name = packageName(key)
       const row = current.get(name)
-      if (row && !row.managed) throw new Error(`${name} 由源码项目或 Runtime 管理`)
+      if (row && !row.managed) throw new Error(`${name} 由源码项目管理`)
       if (row?.pinned) throw new Error(`${name} 已锁定，请先解锁`)
       if (version === null) {
         if (!row?.canUninstall) throw new Error(`${name} 不能卸载`)
@@ -155,7 +159,7 @@ export function createEnvironmentMarket(manager: PluginManager, registry: () => 
     async pin(input: unknown, pinned: unknown) {
       const env = writable()
       const name = packageName(input)
-      if (!installed(env).some(row => row.name === name && row.managed) || typeof pinned !== 'boolean') {
+      if (!installed(env).some(row => row.name === name && row.canPin) || typeof pinned !== 'boolean') {
         throw new Error('只能对 npm 环境直接管理的包设置版本锁定')
       }
       await manager.pinEnvironment(name, pinned)

@@ -43,8 +43,7 @@
     "id": "market",
     "abi": 1,
     "views": [
-      "market",
-      "market-dependencies"
+      "market"
     ]
   },
   "peerDependencies": {
