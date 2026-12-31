@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Box, Delete, Refresh, Search, Setting, Upload, List, Plus } from '@element-plus/icons-vue'
-import { ElDialog, ElIcon } from 'element-plus'
+import { ElDialog, ElIcon, ElPagination } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/pagination/style/css'
 import EnvironmentPlan from './EnvironmentPlan.vue'
 import ReleaseInfo from './ReleaseInfo.vue'
 import type { Installed } from '../src/lib/environment.ts'
@@ -71,6 +72,13 @@ const formatDate = (value: string) => {
   return Number.isFinite(time) ? new Date(time).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }) : value
 }
 const formatCount = (value: number) => value >= 10000 ? `${(value / 10000).toFixed(1)} 万` : String(value)
+/** 卡片标题下的一行：第三方插件的作用域、开发者、更新时间和下载量。 */
+const byline = (card: Card) => [
+  officialPackage(card.name) ? '' : scope(card.name) || card.name,
+  card.author ?? card.maintainers?.join('、'),
+  card.updated && `更新 ${card.updated}`,
+  card.downloads !== undefined && `月下载 ${formatCount(card.downloads)}`,
+].filter(Boolean).join(' · ')
 
 const cards = computed<Card[]>(() => {
   const current = state.value
@@ -129,6 +137,19 @@ const visible = computed(() => {
     default: return market.filter(card => card.categoryId === category.value)
   }
 })
+
+const pageSize = 24
+const pageIndex = ref(1)
+const results = ref<HTMLElement>()
+const paged = computed(() => visible.value.slice((pageIndex.value - 1) * pageSize, pageIndex.value * pageSize))
+watch([category, applied], () => { pageIndex.value = 1 })
+watch(() => visible.value.length, total => {
+  pageIndex.value = Math.min(pageIndex.value, Math.max(1, Math.ceil(total / pageSize)))
+})
+function turnPage(next: number) {
+  pageIndex.value = next
+  results.value?.scrollIntoView({ block: 'start' })
+}
 
 async function loadState() {
   try {
@@ -357,7 +378,7 @@ function closeDialog() {
         </button>
       </nav>
 
-      <section class="market-results" :aria-busy="searching" aria-label="插件列表">
+      <section ref="results" class="market-results" :aria-busy="searching" aria-label="插件列表">
         <el-alert v-if="searchError" :title="`搜索失败：${searchError}`" type="error" :closable="false" show-icon>
           <el-button size="small" type="danger" plain @click="loadItems">重试</el-button>
         </el-alert>
@@ -367,19 +388,19 @@ function closeDialog() {
         </p>
 
         <div class="market-grid">
-          <article v-for="card in visible" :key="card.name" class="market-card">
+          <article v-for="card in paged" :key="card.name" class="market-card">
             <header class="market-card-head">
               <span class="market-avatar" aria-hidden="true">{{ avatar(card) }}</span>
               <div class="market-card-title">
                 <h3 :title="card.name">{{ title(card) }}</h3>
-                <p class="market-muted" :title="card.name">{{ scope(card.name) || card.name }}</p>
+                <p class="market-muted" :title="byline(card) || card.name">{{ byline(card) || card.name }}</p>
               </div>
               <span v-if="card.version" class="market-version">v{{ card.version }}</span>
             </header>
 
             <div class="market-tags">
               <el-tag v-if="card.installed" size="small" type="success" effect="plain">
-                已安装 {{ card.installed.version ? `v${card.installed.version}` : '' }}
+                已安装 {{ card.installed.version ? `v${card.installed.version}` : '' }} · {{ card.installed.status }}
               </el-tag>
               <el-tag v-if="card.installed?.pinned" size="small" type="info" effect="plain">已锁定</el-tag>
               <el-tag v-if="card.updatable" size="small" type="primary">可更新</el-tag>
@@ -391,14 +412,6 @@ function closeDialog() {
             </div>
 
             <p class="market-description">{{ card.description || '作者没有提供简介。' }}</p>
-
-            <dl class="market-meta">
-              <div v-if="card.author"><dt>开发者</dt><dd>{{ card.author }}</dd></div>
-              <div v-else-if="card.maintainers?.length"><dt>维护者</dt><dd>{{ card.maintainers.join('、') }}</dd></div>
-              <div v-if="card.updated"><dt>更新</dt><dd>{{ card.updated }}</dd></div>
-              <div v-if="card.downloads !== undefined"><dt>月下载</dt><dd>{{ formatCount(card.downloads) }}</dd></div>
-              <div v-if="card.installed"><dt>状态</dt><dd>{{ card.installed.status }}</dd></div>
-            </dl>
 
             <details v-if="card.publisher || card.links?.repository || card.requirements || (card.author && card.maintainers?.length)" class="market-details">
               <summary>插件详情</summary>
@@ -429,6 +442,8 @@ function closeDialog() {
             </footer>
           </article>
         </div>
+        <ElPagination v-if="visible.length > pageSize" class="market-pages" :current-page="pageIndex" :page-size="pageSize"
+          :total="visible.length" layout="prev, pager, next" :pager-count="5" @current-change="turnPage" />
       </section>
     </div>
 
@@ -521,28 +536,29 @@ function closeDialog() {
 .market-categories button:focus-visible { outline: 2px solid var(--mas-focus); outline-offset: 1px; }
 .market-count { color: var(--mas-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 
-.market-results { display: grid; gap: 12px; min-width: 0; }
+.market-results { display: grid; gap: 12px; min-width: 0; scroll-margin-top: calc(var(--mas-topbar-height, 0px) + var(--market-header-height) + 14px); }
+.market-pages { justify-content: center; }
 .market-empty { padding: 32px 16px; color: var(--mas-muted); text-align: center; }
 .market-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 14px; }
 .market-card {
-  display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 15px;
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px;
   border: 1px solid var(--mas-border); border-radius: 12px; background: var(--mas-surface);
   transition: border-color .15s, box-shadow .15s;
 }
 .market-card:hover { border-color: var(--mas-accent-border, var(--mas-primary)); box-shadow: 0 4px 16px rgb(0 0 0 / 6%); }
 .market-card-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .market-avatar {
-  display: grid; flex: none; place-items: center; width: 38px; height: 38px; border-radius: 10px;
-  background: var(--mas-selected); color: var(--mas-primary); font-size: 17px; font-weight: 700;
+  display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 9px;
+  background: var(--mas-selected); color: var(--mas-primary); font-size: 15px; font-weight: 700;
 }
 .market-card-title { flex: 1; min-width: 0; }
 .market-card-title h3, .market-card-title p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.market-card-title h3 { font-size: 15px; }
+.market-card-title h3 { font-size: 14px; }
 .market-version { flex: none; color: var(--mas-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .market-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .market-description {
   display: -webkit-box; flex: 1; overflow: hidden; color: var(--mas-secondary-text, var(--mas-text)); font-size: 13px; line-height: 1.55;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
 }
 .market-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 12px; }
 .market-meta div { display: flex; gap: 4px; }
@@ -551,7 +567,7 @@ function closeDialog() {
 .market-meta dd { margin: 0; overflow-wrap: anywhere; }
 .market-details summary { cursor: pointer; color: var(--mas-primary); font-size: 12px; }
 .market-details dl { display: grid; margin-top: 6px; }
-.market-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 10px; border-top: 1px solid var(--mas-border); }
+.market-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--mas-border); }
 .market-actions .el-button + .el-button { margin-left: 0; }
 .market-link { margin-inline-start: auto; color: var(--mas-primary); font-size: 12px; text-decoration: none; }
 
