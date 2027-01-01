@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { errorText, type SystemLogger } from '@auto-mas/plugin-sdk/server/logging'
 
 const pagesCatalog = 'https://auto-masc-project.github.io/AUTO-MASC-Plugin-Center/index.json'
 export const catalogByteLimit = 16 * 1024 * 1024
@@ -24,10 +25,11 @@ export function marketCatalogSources(endpoint: string) {
 }
 
 export function createCatalogCache<T>(sources: string[], directory: string, timeout: number, signal: AbortSignal,
-  fetchBytes: (url: URL, timeout: number, lastCatalog: () => Promise<T | undefined>) => Promise<Buffer>, parse: (bytes: Buffer) => T) {
+  fetchBytes: (url: URL, timeout: number, lastCatalog: () => Promise<T | undefined>) => Promise<Buffer>, parse: (bytes: Buffer) => T, logger?: SystemLogger) {
   type Snapshot = { catalog: T; endpoint: string; time: number }
   let previous: Snapshot | undefined
   let refreshAt = 0
+  let stale = false
   let pending: Promise<Snapshot> | undefined
   const snapshotPath = (source: string) => join(directory, createHash('sha256').update(source).digest('hex') + '.json')
 
@@ -64,14 +66,24 @@ export function createCatalogCache<T>(sources: string[], directory: string, time
         const bytes = await fetchBytes(new URL(endpoint), budget, lastCatalog)
         signal.throwIfAborted()
         const catalog = parse(bytes)
-        await save(endpoint, bytes).catch(() => undefined)
+        await save(endpoint, bytes).catch(error => logger?.debug('保存插件目录缓存失败：%s', errorText(error)))
+        if (stale) logger?.info('插件目录已恢复更新')
+        stale = false
         return { catalog, endpoint, time: Date.now() }
-      } catch (error) { failure = error }
+      } catch (error) {
+        failure = error
+        if (!signal.aborted) logger?.debug('读取插件目录 %s 失败：%s', new URL(endpoint).host, errorText(error))
+      }
     }
     signal.throwIfAborted()
     const snapshots = [previous, ...await Promise.all(sources.map(restore))]
       .filter((item): item is Snapshot => !!item).sort((a, b) => b.time - a.time)
-    if (snapshots[0]) return snapshots[0]
+    if (snapshots[0]) {
+      // 每次打开市场都会重试，一直失败时只提醒一次。
+      if (!stale) logger?.warn('无法更新插件目录，先使用 %s 的缓存：%s', new Date(snapshots[0].time).toLocaleString('zh-CN'), errorText(failure))
+      stale = true
+      return snapshots[0]
+    }
     throw failure
   }
 

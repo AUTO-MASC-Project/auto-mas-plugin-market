@@ -295,6 +295,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
       const ui = ctx.get('mas.ui') as UiRegistry
       const manager = ctx.get('mas.plugins') as PluginManager
       const lifecycle = new AbortController()
+      const logger = ctx.logger('market')
       const { fetch, npm, proxyFor } = network(ctx)
       ctx.effect(() => () => lifecycle.abort())
       const { registry } = npm
@@ -303,7 +304,7 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
         lifecycle.signal, (url, timeout, lastCatalog) => fetchCatalog(url, fetch, {
           timeout, signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(timeout)]),
         }, config.search.endpoint === automaticEndpoint, async () => registry().registry, config.registry.timeout, lastCatalog),
-        bytes => parseCatalog(bytes, config.search.endpoint === automaticEndpoint)) : undefined
+        bytes => parseCatalog(bytes, config.search.endpoint === automaticEndpoint), logger) : undefined
 
       const searches = new Map<string, { until: number; items: Promise<MarketItem[]> }>()
       async function search(term: string) {
@@ -357,17 +358,21 @@ export function createMarketFeature(runtime: Pick<FeatureRuntime, 'dataDir' | 'p
           if (actor?.role !== 'admin') throw new Error('仅管理员可预检运行环境')
           return market.preview(input.changes)
         },
-        'market.apply': (input, actor) => {
+        'market.apply': async (input, actor) => {
           authorize(actor, input.confirmed)
-          return market.apply(input.id)
+          const result = await market.apply(input.id)
+          logger.info('已准备好新的插件环境，重启后生效')
+          return result
         },
         'market.pin': (input, actor) => {
           authorize(actor, input.confirmed)
           return market.pin(input.name, input.pinned)
         },
-        'market.rollback-environment': (input, actor) => {
+        'market.rollback-environment': async (input, actor) => {
           authorize(actor, input.confirmed)
-          return market.rollback()
+          const result = await market.rollback()
+          logger.info('将恢复上一套插件环境，重启后生效')
+          return result
         },
       })
 
